@@ -1,0 +1,11 @@
+includes:
+    - phpstan-baseline.neon
+
+parameters:
+    level: 5
+    paths:
+        - src
+    tmpDir: build/phpstan
+    # The rules check untrusted YAML, so is_array()/is_string() guards are needed
+    # even where a docblock already names the type.
+    treatPhpDocTypesAsCertain: false
