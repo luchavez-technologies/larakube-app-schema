@@ -76,6 +76,7 @@ final class AppSchema
         $this->validateProvides($spec, $errors);
         $this->validateAppDependencies($spec, $errors);
         $this->validatePorts($spec, $errors);
+        $this->validateSetup($spec, $errors);
         $this->validateHosts($spec, $errors);
         foreach ($spec->requires as $key => $requirement) {
             if ((string) $key === 'app') {
@@ -295,6 +296,254 @@ final class AppSchema
                     }
                     $claimedPorts[$claimKey] = true;
                 }
+            }
+        }
+    }
+
+    /**
+     * `setup:` lists idempotent post-install HTTP steps executed against the app's own Service.
+     *
+     * @param  list<string>  $errors
+     */
+    private function validateSetup(AppSpec $spec, array &$errors): void
+    {
+        if ($spec->setup === []) {
+            return;
+        }
+
+        if (! array_is_list($spec->setup)) {
+            $errors[] = 'setup must be a list of { name, method, path, skip_when } entries.';
+
+            return;
+        }
+
+        $components = array_values(array_filter(array_map(
+            static fn (array $component): string => (string) ($component['name'] ?? ''),
+            $spec->components,
+        )));
+        $secrets = array_values(array_filter(array_map(
+            static fn (array $secret): string => (string) ($secret['name'] ?? $secret['key'] ?? ''),
+            $spec->secrets,
+        )));
+        $seenNames = [];
+
+        foreach ($spec->setup as $index => $entry) {
+            if (! is_array($entry) || array_is_list($entry)) {
+                $errors[] = "setup[{$index}] must be a map.";
+
+                continue;
+            }
+
+            $allowed = ['name', 'method', 'path', 'component', 'port', 'headers', 'body', 'auth', 'skip_when'];
+            $unknown = array_diff(array_keys($entry), $allowed);
+            if ($unknown !== []) {
+                $errors[] = "setup[{$index}] contains unexpected key(s): ".implode(', ', $unknown).'.';
+            }
+
+            $name = $entry['name'] ?? null;
+            if (! is_string($name) || preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/', $name) !== 1) {
+                $errors[] = "setup[{$index}].name must match ^[a-z0-9][a-z0-9-]{0,62}$.";
+            } elseif (isset($seenNames[$name])) {
+                $errors[] = "setup[{$index}].name '{$name}' is declared twice.";
+            } else {
+                $seenNames[$name] = true;
+            }
+
+            $method = is_string($entry['method'] ?? null) ? strtoupper(trim($entry['method'])) : '';
+            if (! in_array($method, Vocabulary::SETUP_HTTP_METHODS, true)) {
+                $errors[] = "setup[{$index}].method must be one of: ".implode(', ', Vocabulary::SETUP_HTTP_METHODS).'.';
+            }
+
+            $path = $entry['path'] ?? null;
+            if (! is_string($path) || ! str_starts_with($path, '/') || str_starts_with($path, '//')) {
+                $errors[] = "setup[{$index}].path must be a relative path starting with '/'.";
+            } else {
+                $this->validateSetupStringPlaceholders($path, "setup[{$index}].path", $errors);
+            }
+
+            if (array_key_exists('component', $entry) && $entry['component'] !== null) {
+                $component = $entry['component'];
+                if (! is_string($component) || ! in_array($component, $components, true)) {
+                    $errors[] = "setup[{$index}].component must name one of the app's components (".implode(', ', $components).').';
+                }
+            }
+
+            if (array_key_exists('port', $entry) && $entry['port'] !== null) {
+                $port = $entry['port'];
+                if (! is_int($port) || $port < 1 || $port > 65535) {
+                    $errors[] = "setup[{$index}].port must be an integer between 1 and 65535.";
+                }
+            }
+
+            $hasAuth = array_key_exists('auth', $entry) && $entry['auth'] !== null;
+            if (array_key_exists('headers', $entry) && $entry['headers'] !== null) {
+                if (! is_array($entry['headers']) || ($entry['headers'] !== [] && array_is_list($entry['headers']))) {
+                    $errors[] = "setup[{$index}].headers must be a string map.";
+                } else {
+                    foreach ($entry['headers'] as $hk => $hv) {
+                        if (! is_string($hk) || trim($hk) === '' || ! is_scalar($hv)) {
+                            $errors[] = "setup[{$index}].headers must map header names to scalar values.";
+                            break;
+                        }
+                        if (strtolower($hk) === 'host') {
+                            $errors[] = "setup[{$index}].headers may not override the Host header.";
+                        }
+                        if ($hasAuth && strtolower($hk) === 'authorization') {
+                            $errors[] = "setup[{$index}].headers cannot set Authorization when auth is configured.";
+                        }
+                        $this->validateSetupStringPlaceholders((string) $hv, "setup[{$index}].headers.{$hk}", $errors);
+                    }
+                }
+            }
+
+            if (array_key_exists('body', $entry) && $entry['body'] !== null) {
+                $this->validateSetupBodyPlaceholders($entry['body'], "setup[{$index}].body", $errors);
+            }
+
+            if ($hasAuth) {
+                $this->validateSetupAuth($entry['auth'], $index, $secrets, $errors);
+            }
+
+            if (! array_key_exists('skip_when', $entry) || ! is_array($entry['skip_when']) || array_is_list($entry['skip_when'])) {
+                $errors[] = "setup[{$index}].skip_when is required so setup steps stay idempotent.";
+            } else {
+                $this->validateSetupSkipWhen($entry['skip_when'], $index, $errors);
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $secrets
+     * @param  list<string>  $errors
+     */
+    private function validateSetupAuth(mixed $auth, int $index, array $secrets, array &$errors): void
+    {
+        if (! is_array($auth) || array_is_list($auth)) {
+            $errors[] = "setup[{$index}].auth must be a map with 'scheme' and 'secret_key'.";
+
+            return;
+        }
+
+        $unknown = array_diff(array_keys($auth), ['scheme', 'secret_key', 'username', 'header']);
+        if ($unknown !== []) {
+            $errors[] = "setup[{$index}].auth contains unexpected key(s): ".implode(', ', $unknown).'.';
+        }
+
+        $scheme = is_string($auth['scheme'] ?? null) ? strtolower(trim($auth['scheme'])) : '';
+        if (! in_array($scheme, Vocabulary::SETUP_AUTH_SCHEMES, true)) {
+            $errors[] = "setup[{$index}].auth.scheme must be one of: ".implode(', ', Vocabulary::SETUP_AUTH_SCHEMES).'.';
+        }
+
+        $secretKey = $auth['secret_key'] ?? null;
+        if (! is_string($secretKey) || trim($secretKey) === '') {
+            $errors[] = "setup[{$index}].auth.secret_key is required.";
+        } elseif (! in_array($secretKey, $secrets, true)) {
+            $errors[] = "setup[{$index}].auth.secret_key '{$secretKey}' is not one of the app's secrets.";
+        }
+
+        if (array_key_exists('username', $auth) && $scheme !== 'basic') {
+            $errors[] = "setup[{$index}].auth.username is only used with scheme 'basic'.";
+        } elseif (array_key_exists('username', $auth) && (! is_string($auth['username']) || trim($auth['username']) === '')) {
+            $errors[] = "setup[{$index}].auth.username must be a non-empty string.";
+        }
+
+        if ($scheme === 'header') {
+            $header = $auth['header'] ?? null;
+            if (! is_string($header) || trim($header) === '') {
+                $errors[] = "setup[{$index}].auth.header is required when scheme is 'header'.";
+            }
+        } elseif (array_key_exists('header', $auth)) {
+            $errors[] = "setup[{$index}].auth.header is only used with scheme 'header'.";
+        }
+    }
+
+    /**
+     * @param  array<string|int, mixed>  $skipWhen
+     * @param  list<string>  $errors
+     */
+    private function validateSetupSkipWhen(array $skipWhen, int $index, array &$errors): void
+    {
+        $unknown = array_diff(array_keys($skipWhen), ['method', 'path', 'body', 'status', 'json_path', 'equals', 'contains']);
+        if ($unknown !== []) {
+            $errors[] = "setup[{$index}].skip_when contains unexpected key(s): ".implode(', ', $unknown).'.';
+        }
+
+        $method = is_string($skipWhen['method'] ?? null) ? strtoupper(trim($skipWhen['method'])) : '';
+        if (! in_array($method, Vocabulary::SETUP_HTTP_METHODS, true)) {
+            $errors[] = "setup[{$index}].skip_when.method must be one of: ".implode(', ', Vocabulary::SETUP_HTTP_METHODS).'.';
+        }
+
+        $path = $skipWhen['path'] ?? null;
+        if (! is_string($path) || ! str_starts_with($path, '/') || str_starts_with($path, '//')) {
+            $errors[] = "setup[{$index}].skip_when.path must be a relative path starting with '/'.";
+        } else {
+            $this->validateSetupStringPlaceholders($path, "setup[{$index}].skip_when.path", $errors);
+        }
+
+        if (array_key_exists('body', $skipWhen) && $skipWhen['body'] !== null) {
+            $this->validateSetupBodyPlaceholders($skipWhen['body'], "setup[{$index}].skip_when.body", $errors);
+        }
+
+        $hasStatus = array_key_exists('status', $skipWhen) && $skipWhen['status'] !== null;
+        $hasEquals = array_key_exists('equals', $skipWhen) && $skipWhen['equals'] !== null;
+        $hasContains = array_key_exists('contains', $skipWhen) && $skipWhen['contains'] !== null;
+
+        if (! $hasStatus && ! $hasEquals && ! $hasContains) {
+            $errors[] = "setup[{$index}].skip_when must specify at least one matcher: status, equals, or contains.";
+        }
+
+        if ($hasStatus && (! is_int($skipWhen['status']) || $skipWhen['status'] < 100 || $skipWhen['status'] > 599)) {
+            $errors[] = "setup[{$index}].skip_when.status must be an HTTP status code (100-599).";
+        }
+
+        if ($hasContains) {
+            if (! is_string($skipWhen['contains']) || $skipWhen['contains'] === '') {
+                $errors[] = "setup[{$index}].skip_when.contains must be a non-empty string.";
+            } else {
+                $this->validateSetupStringPlaceholders($skipWhen['contains'], "setup[{$index}].skip_when.contains", $errors);
+            }
+        }
+
+        if (array_key_exists('json_path', $skipWhen) && $skipWhen['json_path'] !== null && (! is_string($skipWhen['json_path']) || trim($skipWhen['json_path']) === '')) {
+            $errors[] = "setup[{$index}].skip_when.json_path must be a non-empty dot path.";
+        }
+
+        if ($hasEquals && is_string($skipWhen['equals'])) {
+            $this->validateSetupStringPlaceholders($skipWhen['equals'], "setup[{$index}].skip_when.equals", $errors);
+        }
+    }
+
+    /**
+     * @param  list<string>  $errors
+     */
+    private function validateSetupBodyPlaceholders(mixed $node, string $location, array &$errors): void
+    {
+        if (is_string($node)) {
+            $this->validateSetupStringPlaceholders($node, $location, $errors);
+
+            return;
+        }
+
+        if (is_array($node)) {
+            foreach ($node as $key => $value) {
+                $this->validateSetupBodyPlaceholders($value, "{$location}.{$key}", $errors);
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $errors
+     */
+    private function validateSetupStringPlaceholders(string $value, string $location, array &$errors): void
+    {
+        $stripped = str_replace('$${', '', $value);
+        if (preg_match_all('/\$\{([^}]*)\}/', $stripped, $matches) === false) {
+            return;
+        }
+
+        foreach (array_unique($matches[1]) as $token) {
+            if (! $this->isAllowedPlaceholder($token)) {
+                $errors[] = "{$location} uses unknown placeholder '\${{$token}}'.";
             }
         }
     }

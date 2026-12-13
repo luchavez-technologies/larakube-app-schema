@@ -650,3 +650,99 @@ test('ports rejects invalid entries and hostPort in manifests', function (string
         'sets hostPort on container',
     ],
 ]);
+
+test('setup accepts idempotent REST and JMAP steps and parses normalized definitions', function (): void {
+    $yaml = minimalValidAppYaml(['extra' => <<<'YAML'
+secrets:
+  - name: admin-password
+    kind: password
+  - name: api-token
+    kind: hex
+setup:
+  - name: trust-reverse-proxy
+    method: POST
+    path: /jmap
+    port: 8080
+    auth:
+      scheme: basic
+      username: admin
+      secret_key: admin-password
+    body:
+      methodCalls:
+        - ["x:Http/set", { update: { singleton: { useXForwarded: true } } }, "c1"]
+    skip_when:
+      method: POST
+      path: /jmap
+      body:
+        methodCalls:
+          - ["x:Http/get", { ids: ["singleton"] }, "c0"]
+      json_path: methodResponses.0.1.list.0.useXForwarded
+      equals: true
+  - name: register-domain
+    method: post
+    path: /api/domains
+    auth:
+      scheme: bearer
+      secret_key: api-token
+    body:
+      domain: ${host}
+    skip_when:
+      method: GET
+      path: /api/domains/${host}
+      status: 200
+YAML]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()]);
+    $spec = AppSpec::fromDirectory($dir);
+    $steps = $spec->setupSteps();
+
+    expect((new AppSchema)->validate($spec)->errors)->toBeEmpty()
+        ->and($steps)->toHaveCount(2)
+        ->and($steps[0]['auth'])->toBe([
+            'scheme' => 'basic',
+            'secret_key' => 'admin-password',
+            'username' => 'admin',
+            'header' => null,
+        ])
+        ->and($steps[1]['method'])->toBe('POST')
+        ->and($steps[1]['skip_when']['status'])->toBe(200);
+});
+
+test('setup rejects invalid methods, non-relative paths, unknown secrets, missing skip_when, and unknown placeholders', function (string $setupYaml, string $error): void {
+    $yaml = minimalValidAppYaml(['extra' => <<<YAML
+secrets:
+  - name: api-token
+    kind: hex
+setup:
+{$setupYaml}
+YAML]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()]);
+    $spec = AppSpec::fromDirectory($dir);
+    $errors = (new AppSchema)->validate($spec)->errors;
+
+    expect(implode("\n", $errors))->toContain($error);
+})->with([
+    'missing skip_when' => [
+        "  - name: one\n    method: POST\n    path: /init",
+        'skip_when is required',
+    ],
+    'external URL in path' => [
+        "  - name: one\n    method: POST\n    path: https://evil.example.com/steal\n    skip_when:\n      method: GET\n      path: /ok\n      status: 200",
+        "relative path starting with '/'",
+    ],
+    'unknown secret_key' => [
+        "  - name: one\n    method: POST\n    path: /init\n    auth:\n      scheme: bearer\n      secret_key: nope\n    skip_when:\n      method: GET\n      path: /ok\n      status: 200",
+        "secret_key 'nope' is not one of the app's secrets",
+    ],
+    'header scheme without header name' => [
+        "  - name: one\n    method: POST\n    path: /init\n    auth:\n      scheme: header\n      secret_key: api-token\n    skip_when:\n      method: GET\n      path: /ok\n      status: 200",
+        'auth.header is required',
+    ],
+    'skip_when without matcher' => [
+        "  - name: one\n    method: POST\n    path: /init\n    skip_when:\n      method: GET\n      path: /ok",
+        'must specify at least one matcher',
+    ],
+    'unknown placeholder in body' => [
+        "  - name: one\n    method: POST\n    path: /init\n    body:\n      x: \${nope_bad}\n    skip_when:\n      method: GET\n      path: /ok\n      status: 200",
+        "unknown placeholder '\${nope_bad}'",
+    ],
+]);

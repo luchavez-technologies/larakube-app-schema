@@ -28,6 +28,12 @@ final class Vocabulary
     /** Maximum ports a single `ports[].range` may open, keeping hostPort / UFW expansions bounded. */
     public const int MAX_PORT_RANGE_SPAN = 200;
 
+    /** HTTP methods allowed in post-install `setup:` steps. */
+    public const array SETUP_HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+    /** Auth schemes supported for `setup:` steps against `${credentials_secret}`. */
+    public const array SETUP_AUTH_SCHEMES = ['basic', 'bearer', 'header'];
+
     /** Capabilities an app may declare under `provides:` or require under `requires.app:`. */
     public const array PROVIDED_CAPABILITIES = [
         'container_registry',

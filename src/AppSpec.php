@@ -30,6 +30,7 @@ final readonly class AppSpec
      * @param  array<string, array<string, mixed>>  $files  Folder sets people may manage on a volume, by name.
      * @param  array<string, array<string, mixed>>  $provides  What the app offers other LaraKube CLI features, by capability.
      * @param  array<int|string, mixed>  $ports  Non-HTTP public ports declared for L4/firewall/LoadBalancer handling.
+     * @param  array<int|string, mixed>  $setup  Post-install / post-update HTTP steps declared under `setup:`.
      */
     public function __construct(
         public int $schema,
@@ -66,6 +67,7 @@ final readonly class AppSpec
         public array $ports = [],
         public bool $vpsOnly = false,
         public bool $invalidVpsOnly = false,
+        public array $setup = [],
     ) {}
 
     public static function fromDirectory(string $directory): self
@@ -127,6 +129,15 @@ final readonly class AppSpec
             $ports = ['__invalid__' => $rawPorts];
         }
 
+        $rawSetup = $parsed['setup'] ?? null;
+        if ($rawSetup === null) {
+            $setup = [];
+        } elseif (is_array($rawSetup)) {
+            $setup = $rawSetup;
+        } else {
+            $setup = ['__invalid__' => $rawSetup];
+        }
+
         return new self(
             schema: (int) ($parsed['schema'] ?? 0),
             name: (string) ($parsed['name'] ?? ''),
@@ -167,6 +178,7 @@ final readonly class AppSpec
             ports: $ports,
             vpsOnly: $vpsOnly,
             invalidVpsOnly: $invalidVpsOnly,
+            setup: $setup,
             directory: $directory !== null ? rtrim($directory, '/') : null,
         );
     }
@@ -384,6 +396,108 @@ final readonly class AppSpec
     public function hasOidc(): bool
     {
         return isset($this->wiring['oidc']) && is_array($this->wiring['oidc']);
+    }
+
+    /**
+     * Normalized post-install / post-update HTTP `setup:` steps.
+     *
+     * @return list<array{
+     *   name: string,
+     *   method: string,
+     *   path: string,
+     *   component: ?string,
+     *   port: ?int,
+     *   headers: array<string, string>,
+     *   has_body: bool,
+     *   body: mixed,
+     *   auth: ?array{scheme: string, secret_key: string, username: ?string, header: ?string},
+     *   skip_when: ?array{method: string, path: string, has_body: bool, body: mixed, status: ?int, json_path: ?string, has_equals: bool, equals: mixed, contains: ?string}
+     * }>
+     */
+    public function setupSteps(): array
+    {
+        if ($this->setup === [] || ! array_is_list($this->setup)) {
+            return [];
+        }
+
+        $steps = [];
+        foreach ($this->setup as $entry) {
+            if (! is_array($entry) || array_is_list($entry)) {
+                continue;
+            }
+            $name = is_string($entry['name'] ?? null) ? trim($entry['name']) : '';
+            $method = is_string($entry['method'] ?? null) ? strtoupper(trim($entry['method'])) : '';
+            $path = is_string($entry['path'] ?? null) ? trim($entry['path']) : '';
+            if ($name === '' || $method === '' || $path === '') {
+                continue;
+            }
+
+            $headers = [];
+            foreach ((array) ($entry['headers'] ?? []) as $hk => $hv) {
+                if (is_string($hk) && $hk !== '' && is_scalar($hv)) {
+                    $headers[$hk] = (string) $hv;
+                }
+            }
+
+            $auth = null;
+            if (is_array($entry['auth'] ?? null)) {
+                $scheme = is_string($entry['auth']['scheme'] ?? null) ? strtolower(trim($entry['auth']['scheme'])) : '';
+                $secretKey = is_string($entry['auth']['secret_key'] ?? null) ? trim($entry['auth']['secret_key']) : '';
+                if ($scheme !== '' && $secretKey !== '') {
+                    $auth = [
+                        'scheme' => $scheme,
+                        'secret_key' => $secretKey,
+                        'username' => is_string($entry['auth']['username'] ?? null) && trim($entry['auth']['username']) !== ''
+                            ? trim($entry['auth']['username'])
+                            : null,
+                        'header' => is_string($entry['auth']['header'] ?? null) && trim($entry['auth']['header']) !== ''
+                            ? trim($entry['auth']['header'])
+                            : null,
+                    ];
+                }
+            }
+
+            $skipWhen = null;
+            if (is_array($entry['skip_when'] ?? null)) {
+                $sw = $entry['skip_when'];
+                $swMethod = is_string($sw['method'] ?? null) ? strtoupper(trim($sw['method'])) : '';
+                $swPath = is_string($sw['path'] ?? null) ? trim($sw['path']) : '';
+                if ($swMethod !== '' && $swPath !== '') {
+                    $skipWhen = [
+                        'method' => $swMethod,
+                        'path' => $swPath,
+                        'has_body' => array_key_exists('body', $sw) && $sw['body'] !== null,
+                        'body' => $sw['body'] ?? null,
+                        'status' => is_int($sw['status'] ?? null) ? $sw['status'] : null,
+                        'json_path' => is_string($sw['json_path'] ?? null) && trim($sw['json_path']) !== ''
+                            ? trim($sw['json_path'])
+                            : null,
+                        'has_equals' => array_key_exists('equals', $sw) && $sw['equals'] !== null,
+                        'equals' => $sw['equals'] ?? null,
+                        'contains' => is_string($sw['contains'] ?? null) && $sw['contains'] !== ''
+                            ? $sw['contains']
+                            : null,
+                    ];
+                }
+            }
+
+            $steps[] = [
+                'name' => $name,
+                'method' => $method,
+                'path' => $path,
+                'component' => is_string($entry['component'] ?? null) && trim($entry['component']) !== ''
+                    ? trim($entry['component'])
+                    : null,
+                'port' => is_int($entry['port'] ?? null) ? $entry['port'] : null,
+                'headers' => $headers,
+                'has_body' => array_key_exists('body', $entry) && $entry['body'] !== null,
+                'body' => $entry['body'] ?? null,
+                'auth' => $auth,
+                'skip_when' => $skipWhen,
+            ];
+        }
+
+        return $steps;
     }
 
     /**
