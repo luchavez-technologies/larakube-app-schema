@@ -12,8 +12,8 @@ use Symfony\Component\Yaml\Yaml;
  */
 final class AppSchema
 {
-    /** Capabilities an app may declare under `provides:`. */
-    public const array PROVIDED_CAPABILITIES = ['container_registry', 'git_forge', 'kubernetes_login'];
+    /** Capabilities an app may declare under `provides:` or require under `requires.app:`. */
+    public const array PROVIDED_CAPABILITIES = Vocabulary::PROVIDED_CAPABILITIES;
 
     /** API dialects a `git_forge` may speak. */
     public const array GIT_FORGE_APIS = ['forgejo'];
@@ -74,8 +74,12 @@ final class AppSchema
         $this->validateSecretDeclarations($spec, $errors);
         $this->validateFileSets($spec, $errors);
         $this->validateProvides($spec, $errors);
+        $this->validateAppDependencies($spec, $errors);
         $this->validateHosts($spec, $errors);
         foreach ($spec->requires as $key => $requirement) {
+            if ((string) $key === 'app') {
+                continue;
+            }
             if (array_key_exists('roles', $requirement)) {
                 $this->validateRoles($spec, (string) $key, $requirement, $errors);
             }
@@ -139,6 +143,53 @@ final class AppSchema
                 } catch (InvalidArgumentException $e) {
                     $errors[] = "{$label}.when: {$e->getMessage()}";
                 }
+            }
+        }
+    }
+
+    /**
+     * `requires.app` lists capabilities the app needs from another app on the cluster
+     * (`[{ provides: oidc_provider, hard: true }]`).
+     *
+     * @param  list<string>  $errors
+     */
+    private function validateAppDependencies(AppSpec $spec, array &$errors): void
+    {
+        if (! array_key_exists('app', $spec->requires)) {
+            return;
+        }
+
+        $entries = $spec->requires['app'];
+        if (! is_array($entries) || $entries === [] || ! array_is_list($entries)) {
+            $errors[] = 'requires.app must be a non-empty list of { provides, hard? } entries.';
+
+            return;
+        }
+
+        $seen = [];
+        foreach ($entries as $index => $entry) {
+            if (! is_array($entry) || array_is_list($entry)) {
+                $errors[] = "requires.app[{$index}] must be a map with a 'provides' capability.";
+
+                continue;
+            }
+
+            $unknown = array_diff(array_keys($entry), ['provides', 'hard']);
+            if ($unknown !== []) {
+                $errors[] = "requires.app[{$index}] only allows 'provides' and 'hard' (unexpected: ".implode(', ', $unknown).').';
+            }
+
+            $provides = $entry['provides'] ?? null;
+            if (! is_string($provides) || ! in_array($provides, Vocabulary::PROVIDED_CAPABILITIES, true)) {
+                $errors[] = "requires.app[{$index}].provides must be a known capability (".implode(', ', Vocabulary::PROVIDED_CAPABILITIES).').';
+            } elseif (in_array($provides, $seen, true)) {
+                $errors[] = "requires.app lists '{$provides}' twice.";
+            } else {
+                $seen[] = $provides;
+            }
+
+            if (array_key_exists('hard', $entry) && ! is_bool($entry['hard'])) {
+                $errors[] = "requires.app[{$index}].hard must be true or false.";
             }
         }
     }
@@ -529,7 +580,7 @@ final class AppSchema
         }
 
         foreach ($spec->requires as $key => $requirement) {
-            if (! array_key_exists('engines', $requirement)) {
+            if ((string) $key === 'app' || ! array_key_exists('engines', $requirement)) {
                 continue;
             }
 
@@ -542,6 +593,9 @@ final class AppSchema
         }
 
         foreach ($spec->requires as $key => $requirement) {
+            if ((string) $key === 'app') {
+                continue;
+            }
             if (array_key_exists('buckets', $requirement)) {
                 $this->validateBuckets((string) $key, $requirement['buckets'], $errors);
             }

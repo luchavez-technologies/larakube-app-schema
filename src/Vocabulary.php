@@ -19,6 +19,66 @@ final class Vocabulary
 
     public const array DATABASE_ENGINES = ['postgres', 'mysql', 'mariadb', 'sqlite'];
 
+    /** Capabilities an app may declare under `provides:` or require under `requires.app:`. */
+    public const array PROVIDED_CAPABILITIES = [
+        'container_registry',
+        'git_forge',
+        'kubernetes_login',
+        'oidc_provider',
+        'secrets_backend',
+        'dns',
+        'mail',
+        'jmap',
+        'sfu',
+        'vpn',
+        'monitoring',
+        'chat',
+    ];
+
+    /** Built-in CLI tools that satisfy capabilities until they become packages. */
+    public const array BUILTIN_CAPABILITY_PROVIDERS = [
+        'zitadel' => ['oidc_provider'],
+        'openbao' => ['secrets_backend'],
+        'external-dns' => ['dns'],
+        'stalwart' => ['mail', 'jmap'],
+        'livekit' => ['sfu'],
+        'netbird' => ['vpn'],
+        'grafana' => ['monitoring'],
+        'matrix' => ['chat'],
+    ];
+
+    /** @return list<string> */
+    public static function builtinProvidersFor(string $capability): array
+    {
+        $slugs = [];
+        foreach (self::BUILTIN_CAPABILITY_PROVIDERS as $slug => $capabilities) {
+            if (in_array($capability, $capabilities, true)) {
+                $slugs[] = $slug;
+            }
+        }
+
+        return $slugs;
+    }
+
+    public static function capabilityLabel(string $capability): string
+    {
+        return match ($capability) {
+            'oidc_provider' => 'single sign-on (OIDC)',
+            'secrets_backend' => 'secrets storage (OpenBao)',
+            'dns' => 'managed DNS',
+            'mail' => 'mail server',
+            'jmap' => 'mail (JMAP)',
+            'sfu' => 'video calls (SFU)',
+            'vpn' => 'mesh VPN',
+            'monitoring' => 'monitoring',
+            'chat' => 'team chat',
+            'container_registry' => 'container registry',
+            'git_forge' => 'Git forge',
+            'kubernetes_login' => 'Kubernetes login',
+            default => str_replace('_', ' ', $capability),
+        };
+    }
+
     /**
      * The secrets a derived secret is made from.
      *

@@ -505,3 +505,50 @@ test('a later host may be a subdomain served by another component while a condit
     'not a DNS label' => ["  - prefix: app\n    port: 80\n  - prefix: Office_Docs\n    subdomain: true", 'valid DNS label'],
     'declared twice' => ["  - prefix: app\n    port: 80\n  - prefix: app\n    port: 81", 'hosts.app is declared twice'],
 ]);
+
+test('requires.app declares hard and soft capability dependencies and rejects invalid entries', function (string $requiresApp, ?string $error): void {
+    $yaml = minimalValidAppYaml(['extra' => "requires:\n  app:\n{$requiresApp}\n"]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()]);
+    $spec = AppSpec::fromDirectory($dir);
+    $appErrors = array_values(array_filter(
+        (new AppSchema)->validate($spec)->errors,
+        fn (string $e): bool => str_starts_with($e, 'requires.app'),
+    ));
+
+    if ($error === null) {
+        expect($appErrors)->toBeEmpty()
+            ->and($spec->appDependencies())->toBe([
+                ['provides' => 'oidc_provider', 'hard' => true],
+                ['provides' => 'jmap', 'hard' => false],
+            ]);
+
+        return;
+    }
+
+    expect(implode("\n", $appErrors))->toContain($error);
+})->with([
+    'valid hard and soft' => ["    - provides: oidc_provider\n      hard: true\n    - provides: jmap\n      hard: false", null],
+    'unknown capability' => ["    - provides: magic_bus\n      hard: true", 'must be a known capability'],
+    'non-bool hard' => ["    - provides: oidc_provider\n      hard: 'yes'", 'hard must be true or false'],
+    'unexpected key' => ["    - provides: oidc_provider\n      extra: nope", "only allows 'provides' and 'hard'"],
+    'duplicate capability' => ["    - provides: oidc_provider\n    - provides: oidc_provider\n      hard: false", "lists 'oidc_provider' twice"],
+    'not a list' => ['      provides: oidc_provider', 'must be a non-empty list'],
+    'string item' => ['    - zitadel', 'must be a map'],
+]);
+
+test('requiresPreBootOidc returns true when wiring.oidc is paired with hard oidc_provider dependency', function (): void {
+    $yaml = minimalValidAppYaml(['extra' => <<<'YAML'
+requires:
+  app:
+    - provides: oidc_provider
+      hard: true
+wiring:
+  oidc:
+    redirect_path: /auth/oidc.callback
+YAML]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()]);
+    $spec = AppSpec::fromDirectory($dir);
+
+    expect($spec->requiresPreBootOidc())->toBeTrue()
+        ->and((new AppSchema)->validate($spec)->errors)->toBeEmpty();
+});

@@ -106,6 +106,8 @@ final readonly class AppSpec
         foreach ((array) ($parsed['requires'] ?? []) as $service => $config) {
             if (is_array($config)) {
                 $requires[(string) $service] = $config;
+            } elseif ((string) $service === 'app') {
+                $requires['app'] = [$config];
             }
         }
 
@@ -365,9 +367,53 @@ final readonly class AppSpec
         return isset($this->wiring['oidc']) && is_array($this->wiring['oidc']);
     }
 
+    /**
+     * Capability dependencies declared under `requires.app:`.
+     *
+     * @return list<array{provides: string, hard: bool}>
+     */
+    public function appDependencies(): array
+    {
+        $entries = $this->requires['app'] ?? [];
+        if (! is_array($entries)) {
+            return [];
+        }
+
+        $deps = [];
+        foreach ($entries as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+            $provides = is_string($entry['provides'] ?? null) ? trim($entry['provides']) : '';
+            if ($provides === '') {
+                continue;
+            }
+            $deps[] = [
+                'provides' => $provides,
+                'hard' => ($entry['hard'] ?? true) === true,
+            ];
+        }
+
+        return $deps;
+    }
+
     public function requiresPreBootOidc(): bool
     {
-        return (bool) ($this->wiring['oidc']['required'] ?? false);
+        if ((bool) ($this->wiring['oidc']['required'] ?? false)) {
+            return true;
+        }
+
+        if (! $this->hasOidc()) {
+            return false;
+        }
+
+        foreach ($this->appDependencies() as $dep) {
+            if ($dep['provides'] === 'oidc_provider' && $dep['hard']) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function oidcRedirectPath(): ?string
