@@ -552,3 +552,101 @@ YAML]);
     expect($spec->requiresPreBootOidc())->toBeTrue()
         ->and((new AppSchema)->validate($spec)->errors)->toBeEmpty();
 });
+
+test('ports accepts single TCP/UDP ports, target_port, preserve_client_ip, and vps_only ranges', function (): void {
+    $yaml = minimalValidAppYaml(['extra' => <<<'YAML'
+vps_only: true
+ports:
+  - name: rtc-tcp
+    protocol: tcp
+    port: 7881
+    component: sample
+  - name: rtc-udp
+    protocol: udp
+    port: 7882
+    target_port: 17882
+    component: sample
+    preserve_client_ip: true
+  - name: relay
+    protocol: udp
+    range: "49160-49179"
+    component: sample
+YAML]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()]);
+    $spec = AppSpec::fromDirectory($dir);
+
+    expect((new AppSchema)->validate($spec)->errors)->toBeEmpty()
+        ->and($spec->requiresVps())->toBeTrue()
+        ->and($spec->hasPortRanges())->toBeTrue()
+        ->and($spec->firewallPortSpecs())->toBe([
+            ['ports' => '7881', 'protocol' => 'tcp'],
+            ['ports' => '7882', 'protocol' => 'udp'],
+            ['ports' => '49160-49179', 'protocol' => 'udp'],
+        ])
+        ->and($spec->declaredPorts()[1])->toMatchArray([
+            'name' => 'rtc-udp',
+            'protocol' => 'udp',
+            'port' => 7882,
+            'target_port' => 17882,
+            'preserve_client_ip' => true,
+        ]);
+});
+
+test('ports rejects invalid entries and hostPort in manifests', function (string $extra, ?string $manifestOverride, string $error): void {
+    $yaml = minimalValidAppYaml(['extra' => $extra]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => $manifestOverride ?? minimalValidManifest()]);
+    $spec = AppSpec::fromDirectory($dir);
+    $errors = (new AppSchema)->validate($spec)->errors;
+
+    expect(implode("\n", $errors))->toContain($error);
+})->with([
+    'range without vps_only' => [
+        "ports:\n  - name: relay\n    protocol: udp\n    range: \"49160-49179\"\n    component: sample",
+        null,
+        'only allowed when vps_only: true',
+    ],
+    'both port and range' => [
+        "vps_only: true\nports:\n  - name: relay\n    protocol: udp\n    port: 3478\n    range: \"49160-49179\"\n    component: sample",
+        null,
+        'cannot set both port and range',
+    ],
+    'neither port nor range' => [
+        "ports:\n  - name: relay\n    protocol: udp\n    component: sample",
+        null,
+        'must set either port or range',
+    ],
+    'range exceeds max span' => [
+        "vps_only: true\nports:\n  - name: relay\n    protocol: udp\n    range: \"40000-40500\"\n    component: sample",
+        null,
+        'spans more than',
+    ],
+    'unknown protocol' => [
+        "ports:\n  - name: relay\n    protocol: sctp\n    port: 3478\n    component: sample",
+        null,
+        'ports[0].protocol must be one of: tcp, udp',
+    ],
+    'unknown component' => [
+        "ports:\n  - name: relay\n    protocol: tcp\n    port: 25\n    component: ghost",
+        null,
+        'ports[0].component must name one of',
+    ],
+    'duplicate protocol and port' => [
+        "ports:\n  - name: a\n    protocol: tcp\n    port: 25\n    component: sample\n  - name: b\n    protocol: tcp\n    port: 25\n    component: sample",
+        null,
+        'claims tcp/25',
+    ],
+    'duplicate name on component' => [
+        "ports:\n  - name: dup\n    protocol: tcp\n    port: 25\n    component: sample\n  - name: dup\n    protocol: udp\n    port: 26\n    component: sample",
+        null,
+        "ports[1].name 'dup' is declared twice",
+    ],
+    'hostPort in manifest' => [
+        '',
+        str_replace(
+            'image: ${image:app}',
+            "image: \${image:app}\n          ports:\n            - containerPort: 7882\n              hostPort: 7882",
+            minimalValidManifest(),
+        ),
+        'sets hostPort on container',
+    ],
+]);

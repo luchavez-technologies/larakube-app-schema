@@ -75,6 +75,7 @@ final class AppSchema
         $this->validateFileSets($spec, $errors);
         $this->validateProvides($spec, $errors);
         $this->validateAppDependencies($spec, $errors);
+        $this->validatePorts($spec, $errors);
         $this->validateHosts($spec, $errors);
         foreach ($spec->requires as $key => $requirement) {
             if ((string) $key === 'app') {
@@ -142,6 +143,157 @@ final class AppSchema
                     $this->evaluator->validate($host['when']);
                 } catch (InvalidArgumentException $e) {
                     $errors[] = "{$label}.when: {$e->getMessage()}";
+                }
+            }
+        }
+    }
+
+    /**
+     * `ports:` declares non-HTTP L4 ports exposed by a component. Ranges require `vps_only: true`
+     * because managed cloud LoadBalancers cannot map port ranges.
+     *
+     * @param  list<string>  $errors
+     */
+    private function validatePorts(AppSpec $spec, array &$errors): void
+    {
+        if ($spec->invalidVpsOnly) {
+            $errors[] = 'vps_only must be true or false.';
+        }
+
+        if ($spec->ports === []) {
+            return;
+        }
+
+        if (! array_is_list($spec->ports)) {
+            $errors[] = 'ports must be a list of { name, protocol, port|range, component } entries.';
+
+            return;
+        }
+
+        $components = array_values(array_filter(array_map(
+            static fn (array $component): string => (string) ($component['name'] ?? ''),
+            $spec->components,
+        )));
+
+        $namesByComponent = [];
+        $claimedPorts = [];
+
+        foreach ($spec->ports as $index => $entry) {
+            if (! is_array($entry) || array_is_list($entry)) {
+                $errors[] = "ports[{$index}] must be a map.";
+
+                continue;
+            }
+
+            $allowedKeys = ['name', 'protocol', 'port', 'target_port', 'component', 'range', 'preserve_client_ip'];
+            $unknown = array_diff(array_keys($entry), $allowedKeys);
+            if ($unknown !== []) {
+                $errors[] = "ports[{$index}] contains unexpected key(s): ".implode(', ', $unknown).'.';
+            }
+
+            $name = $entry['name'] ?? null;
+            if (! is_string($name) || preg_match('/^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/', $name) !== 1) {
+                $errors[] = "ports[{$index}].name must be 1 to 15 lowercase letters, digits or dashes (a valid Kubernetes port name).";
+                $name = '';
+            }
+
+            $component = $entry['component'] ?? null;
+            if (! is_string($component) || ! in_array($component, $components, true)) {
+                $errors[] = "ports[{$index}].component must name one of the app's components (".implode(', ', $components).').';
+                $component = '';
+            }
+
+            if ($name !== '' && $component !== '') {
+                if (isset($namesByComponent[$component][$name])) {
+                    $errors[] = "ports[{$index}].name '{$name}' is declared twice on component '{$component}'.";
+                }
+                $namesByComponent[$component][$name] = true;
+            }
+
+            $protocol = $entry['protocol'] ?? null;
+            if (! is_string($protocol) || ! in_array($protocol, Vocabulary::PORT_PROTOCOLS, true)) {
+                $errors[] = "ports[{$index}].protocol must be one of: ".implode(', ', Vocabulary::PORT_PROTOCOLS).'.';
+                $protocol = '';
+            }
+
+            if (array_key_exists('preserve_client_ip', $entry) && ! is_bool($entry['preserve_client_ip'])) {
+                $errors[] = "ports[{$index}].preserve_client_ip must be true or false.";
+            }
+
+            $hasPort = array_key_exists('port', $entry) && $entry['port'] !== null;
+            $hasRange = array_key_exists('range', $entry) && $entry['range'] !== null;
+
+            if ($hasPort && $hasRange) {
+                $errors[] = "ports[{$index}] cannot set both port and range.";
+
+                continue;
+            }
+
+            if (! $hasPort && ! $hasRange) {
+                $errors[] = "ports[{$index}] must set either port or range.";
+
+                continue;
+            }
+
+            if ($hasPort) {
+                $port = $entry['port'];
+                if (! is_int($port) || $port < 1 || $port > 65535) {
+                    $errors[] = "ports[{$index}].port must be an integer between 1 and 65535.";
+                } elseif ($protocol !== '') {
+                    $claimKey = "{$protocol}:{$port}";
+                    if (isset($claimedPorts[$claimKey])) {
+                        $errors[] = "ports[{$index}] claims {$protocol}/{$port}, which is already declared.";
+                    }
+                    $claimedPorts[$claimKey] = true;
+                }
+
+                if (array_key_exists('target_port', $entry) && $entry['target_port'] !== null) {
+                    $targetPort = $entry['target_port'];
+                    if (! is_int($targetPort) || $targetPort < 1 || $targetPort > 65535) {
+                        $errors[] = "ports[{$index}].target_port must be an integer between 1 and 65535.";
+                    }
+                }
+
+                continue;
+            }
+
+            if (array_key_exists('target_port', $entry) && $entry['target_port'] !== null) {
+                $errors[] = "ports[{$index}].target_port cannot be used with range.";
+            }
+
+            if (! $spec->vpsOnly) {
+                $errors[] = "ports[{$index}].range is only allowed when vps_only: true is set on the package.";
+            }
+
+            $range = $entry['range'];
+            if (! is_string($range) || preg_match('/^(\d+)-(\d+)$/', $range, $matches) !== 1) {
+                $errors[] = "ports[{$index}].range must match '<start>-<end>' (e.g. '49160-49179').";
+
+                continue;
+            }
+
+            $start = (int) $matches[1];
+            $end = (int) $matches[2];
+            if ($start < 1 || $end > 65535 || $start >= $end) {
+                $errors[] = "ports[{$index}].range must be an ascending port range between 1 and 65535.";
+
+                continue;
+            }
+
+            if (($end - $start + 1) > Vocabulary::MAX_PORT_RANGE_SPAN) {
+                $errors[] = "ports[{$index}].range spans more than ".Vocabulary::MAX_PORT_RANGE_SPAN.' ports.';
+
+                continue;
+            }
+
+            if ($protocol !== '') {
+                for ($p = $start; $p <= $end; $p++) {
+                    $claimKey = "{$protocol}:{$p}";
+                    if (isset($claimedPorts[$claimKey])) {
+                        $errors[] = "ports[{$index}].range overlaps {$protocol}/{$p}, which is already declared.";
+                        break;
+                    }
+                    $claimedPorts[$claimKey] = true;
                 }
             }
         }
@@ -841,8 +993,17 @@ final class AppSchema
 
         foreach (['containers', 'initContainers'] as $group) {
             foreach ((array) ($podSpec[$group] ?? []) as $container) {
-                if (is_array($container) && (($container['securityContext']['privileged'] ?? false) === true)) {
+                if (! is_array($container)) {
+                    continue;
+                }
+                if (($container['securityContext']['privileged'] ?? false) === true) {
                     $errors[] = "Manifest '{$file}' sets securityContext.privileged: true, which is forbidden.";
+                }
+                $containerName = (string) ($container['name'] ?? 'unnamed');
+                foreach ((array) ($container['ports'] ?? []) as $port) {
+                    if (is_array($port) && array_key_exists('hostPort', $port) && $port['hostPort'] !== null) {
+                        $errors[] = "Manifest '{$file}' sets hostPort on container '{$containerName}'; declare public ports under top-level ports: in app.yaml instead.";
+                    }
                 }
             }
         }

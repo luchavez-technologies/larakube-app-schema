@@ -19,6 +19,15 @@ final class Vocabulary
 
     public const array DATABASE_ENGINES = ['postgres', 'mysql', 'mariadb', 'sqlite'];
 
+    /** Cluster deployment models supported by the package port engine. */
+    public const array CLUSTER_TYPES = ['vps', 'managed'];
+
+    /** Transport protocols accepted under top-level `ports:`. */
+    public const array PORT_PROTOCOLS = ['tcp', 'udp'];
+
+    /** Maximum ports a single `ports[].range` may open, keeping hostPort / UFW expansions bounded. */
+    public const int MAX_PORT_RANGE_SPAN = 200;
+
     /** Capabilities an app may declare under `provides:` or require under `requires.app:`. */
     public const array PROVIDED_CAPABILITIES = [
         'container_registry',

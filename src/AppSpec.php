@@ -29,6 +29,7 @@ final readonly class AppSpec
      * @param  list<array<string, mixed>>  $exceptions
      * @param  array<string, array<string, mixed>>  $files  Folder sets people may manage on a volume, by name.
      * @param  array<string, array<string, mixed>>  $provides  What the app offers other LaraKube CLI features, by capability.
+     * @param  array<int|string, mixed>  $ports  Non-HTTP public ports declared for L4/firewall/LoadBalancer handling.
      */
     public function __construct(
         public int $schema,
@@ -62,6 +63,9 @@ final readonly class AppSpec
         public ?string $directory = null,
         public array $files = [],
         public array $provides = [],
+        public array $ports = [],
+        public bool $vpsOnly = false,
+        public bool $invalidVpsOnly = false,
     ) {}
 
     public static function fromDirectory(string $directory): self
@@ -111,6 +115,18 @@ final readonly class AppSpec
             }
         }
 
+        $invalidVpsOnly = array_key_exists('vps_only', $parsed) && ! is_bool($parsed['vps_only']);
+        $vpsOnly = ! $invalidVpsOnly && (bool) ($parsed['vps_only'] ?? false);
+
+        $rawPorts = $parsed['ports'] ?? null;
+        if ($rawPorts === null) {
+            $ports = [];
+        } elseif (is_array($rawPorts)) {
+            $ports = $rawPorts;
+        } else {
+            $ports = ['__invalid__' => $rawPorts];
+        }
+
         return new self(
             schema: (int) ($parsed['schema'] ?? 0),
             name: (string) ($parsed['name'] ?? ''),
@@ -148,6 +164,9 @@ final readonly class AppSpec
             rawYaml: $yaml,
             files: (array) ($parsed['files'] ?? []),
             provides: (array) ($parsed['provides'] ?? []),
+            ports: $ports,
+            vpsOnly: $vpsOnly,
+            invalidVpsOnly: $invalidVpsOnly,
             directory: $directory !== null ? rtrim($directory, '/') : null,
         );
     }
@@ -365,6 +384,83 @@ final readonly class AppSpec
     public function hasOidc(): bool
     {
         return isset($this->wiring['oidc']) && is_array($this->wiring['oidc']);
+    }
+
+    /**
+     * Public non-HTTP ports declared under `ports:`.
+     *
+     * @return list<array{name: string, protocol: string, port: ?int, target_port: ?int, range: ?string, component: string, preserve_client_ip: bool}>
+     */
+    public function declaredPorts(): array
+    {
+        if ($this->ports === [] || ! array_is_list($this->ports)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($this->ports as $entry) {
+            if (! is_array($entry) || array_is_list($entry)) {
+                continue;
+            }
+            $name = is_string($entry['name'] ?? null) ? trim($entry['name']) : '';
+            $protocol = is_string($entry['protocol'] ?? null) ? strtolower(trim($entry['protocol'])) : '';
+            $component = is_string($entry['component'] ?? null) ? trim($entry['component']) : '';
+            $port = is_int($entry['port'] ?? null) ? $entry['port'] : null;
+            $targetPort = is_int($entry['target_port'] ?? null) ? $entry['target_port'] : $port;
+            $range = is_string($entry['range'] ?? null) ? trim($entry['range']) : null;
+            if ($range === '') {
+                $range = null;
+            }
+
+            if ($name === '' || $protocol === '' || $component === '' || ($port === null && $range === null)) {
+                continue;
+            }
+
+            $result[] = [
+                'name' => $name,
+                'protocol' => $protocol,
+                'port' => $port,
+                'target_port' => $range !== null ? null : $targetPort,
+                'range' => $range,
+                'component' => $component,
+                'preserve_client_ip' => ($entry['preserve_client_ip'] ?? false) === true,
+            ];
+        }
+
+        return $result;
+    }
+
+    public function hasPortRanges(): bool
+    {
+        foreach ($this->declaredPorts() as $entry) {
+            if ($entry['range'] !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Whether this package can only run on a single VPS (declared `vps_only: true` or uses port ranges). */
+    public function requiresVps(): bool
+    {
+        return $this->vpsOnly || $this->hasPortRanges();
+    }
+
+    /**
+     * Normalized L4 firewall port specifications (`ports` is a single port or `start-end` range).
+     *
+     * @return list<array{ports: string, protocol: string}>
+     */
+    public function firewallPortSpecs(): array
+    {
+        $specs = [];
+        foreach ($this->declaredPorts() as $entry) {
+            $ports = $entry['range'] ?? (string) $entry['port'];
+            $specs[] = ['ports' => $ports, 'protocol' => $entry['protocol']];
+        }
+
+        return $specs;
     }
 
     /**
