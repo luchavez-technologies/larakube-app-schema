@@ -229,7 +229,7 @@ YAML,
     ],
 ]);
 
-test('refuses ClusterRoleBinding unless official exception exists and never for community', function (): void {
+test('refuses ClusterRoleBinding unless platform package declares official exception and never for community', function (): void {
     $crb = <<<'YAML'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -238,8 +238,17 @@ metadata:
 YAML;
 
     $withoutException = writeTempApp(minimalValidAppYaml(), ['manifests/shared.yaml' => $crb]);
-    $withException = writeTempApp(minimalValidAppYaml([
+    $nonPlatformWithException = writeTempApp(minimalValidAppYaml([
         'exceptions' => <<<'YAML'
+exceptions:
+  - kind: ClusterRoleBinding
+    reason: Read-only dashboard RBAC binding required for cluster view.
+YAML,
+    ]), ['manifests/shared.yaml' => $crb]);
+    $platformWithException = writeTempApp(minimalValidAppYaml([
+        'exceptions' => <<<'YAML'
+provides:
+  kubernetes_login: {}
 exceptions:
   - kind: ClusterRoleBinding
     reason: Read-only dashboard RBAC binding required for cluster view.
@@ -249,8 +258,9 @@ YAML,
     $schema = new AppSchema;
 
     expect($schema->validate(AppSpec::fromDirectory($withoutException))->isValid())->toBeFalse()
-        ->and($schema->validate(AppSpec::fromDirectory($withException), community: false)->isValid())->toBeTrue()
-        ->and($schema->validate(AppSpec::fromDirectory($withException), community: true)->isValid())->toBeFalse();
+        ->and($schema->validate(AppSpec::fromDirectory($nonPlatformWithException), community: false)->isValid())->toBeFalse()
+        ->and($schema->validate(AppSpec::fromDirectory($platformWithException), community: false)->isValid())->toBeTrue()
+        ->and($schema->validate(AppSpec::fromDirectory($platformWithException), community: true)->isValid())->toBeFalse();
 });
 
 test('refuses hardcoded namespace, literal Secrets, and disallowed kinds', function (): void {
@@ -746,3 +756,100 @@ YAML]);
         "unknown placeholder '\${nope_bad}'",
     ],
 ]);
+
+test('platform packages allow DaemonSet and read-only hostPath within declared prefixes while non-platform apps cannot', function (): void {
+    $daemonSet = <<<'YAML'
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: promtail
+  namespace: ${namespace}
+spec:
+  selector:
+    matchLabels:
+      app: promtail
+  template:
+    metadata:
+      labels:
+        app: promtail
+    spec:
+      containers:
+        - name: promtail
+          image: ${image:app}
+          volumeMounts:
+            - name: pods
+              mountPath: /var/log/pods
+              readOnly: true
+          envFrom:
+            - configMapRef:
+                name: ${custom_env_configmap}
+            - secretRef:
+                name: ${custom_env_secret}
+      volumes:
+        - name: pods
+          hostPath:
+            path: /var/log/pods
+YAML;
+
+    $platformDir = writeTempApp(minimalValidAppYaml([
+        'extra' => <<<'YAML'
+provides:
+  monitoring: {}
+exceptions:
+  - kind: DaemonSet
+    reason: Node log collector runs once per node
+  - kind: hostPath
+    paths: [/var/log/pods]
+    reason: Reads container logs from node filesystem
+YAML,
+    ]), ['manifests/shared.yaml' => $daemonSet]);
+
+    $platformSpec = AppSpec::fromDirectory($platformDir);
+    expect($platformSpec->isPlatformPackage())->toBeTrue()
+        ->and($platformSpec->declaredExceptions())->toHaveCount(2)
+        ->and((new AppSchema)->validate($platformSpec)->errors)->toBeEmpty();
+
+    $nonPlatformDir = writeTempApp(minimalValidAppYaml([
+        'extra' => <<<'YAML'
+exceptions:
+  - kind: DaemonSet
+    reason: Want daemonset on normal app
+  - kind: hostPath
+    paths: [/var/log/pods]
+    reason: Want hostPath on normal app
+YAML,
+    ]), ['manifests/shared.yaml' => $daemonSet]);
+    expect((new AppSchema)->validate(AppSpec::fromDirectory($nonPlatformDir))->errors)->not->toBeEmpty();
+
+    $writableHostPath = str_replace('readOnly: true', 'readOnly: false', $daemonSet);
+    $writableDir = writeTempApp(minimalValidAppYaml([
+        'extra' => <<<'YAML'
+provides:
+  monitoring: {}
+exceptions:
+  - kind: DaemonSet
+    reason: Node log collector
+  - kind: hostPath
+    paths: [/var/log/pods]
+    reason: Reads container logs
+YAML,
+    ]), ['manifests/shared.yaml' => $writableHostPath]);
+    expect(implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($writableDir))->errors))
+        ->toContain('only read-only hostPath mounts are permitted');
+
+    $unlistedPath = str_replace('path: /var/log/pods', 'path: /etc/shadow', $daemonSet);
+    $unlistedDir = writeTempApp(minimalValidAppYaml([
+        'extra' => <<<'YAML'
+provides:
+  monitoring: {}
+exceptions:
+  - kind: DaemonSet
+    reason: Node log collector
+  - kind: hostPath
+    paths: [/var/log/pods]
+    reason: Reads container logs
+YAML,
+    ]), ['manifests/shared.yaml' => $unlistedPath]);
+    expect(implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($unlistedDir))->errors))
+        ->toContain("hostPath '/etc/shadow' is not covered");
+});

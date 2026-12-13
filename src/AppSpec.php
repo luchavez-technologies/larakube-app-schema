@@ -398,6 +398,76 @@ final readonly class AppSpec
         return isset($this->wiring['oidc']) && is_array($this->wiring['oidc']);
     }
 
+    /** Whether this package provides at least one platform capability (eligible for `exceptions:`). */
+    public function isPlatformPackage(): bool
+    {
+        foreach (array_keys($this->provides) as $capability) {
+            if (is_string($capability) && in_array($capability, Vocabulary::PLATFORM_CAPABILITIES, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Normalized sandbox exceptions (`ClusterRole`, `ClusterRoleBinding`, `DaemonSet`, read-only `hostPath`).
+     *
+     * @return list<array{kind: string, reason: string, paths: list<string>, label: string}>
+     */
+    public function declaredExceptions(): array
+    {
+        $items = [];
+        foreach ($this->exceptions as $exception) {
+            $kind = is_string($exception['kind'] ?? null) ? trim($exception['kind']) : '';
+            $reason = is_string($exception['reason'] ?? null) ? trim($exception['reason']) : '';
+            if ($kind === '' || $reason === '') {
+                continue;
+            }
+
+            $paths = [];
+            if ($kind === 'hostPath' && is_array($exception['paths'] ?? null)) {
+                $paths = array_values(array_unique(array_filter(
+                    array_map(static fn (mixed $p): string => is_string($p) ? trim($p) : '', $exception['paths']),
+                    static fn (string $p): bool => $p !== '',
+                )));
+                sort($paths);
+            }
+
+            $label = $kind === 'hostPath' && $paths !== []
+                ? 'hostPath ('.implode(', ', $paths).')'
+                : $kind;
+
+            $items[] = [
+                'kind' => $kind,
+                'reason' => $reason,
+                'paths' => $paths,
+                'label' => $label,
+            ];
+        }
+
+        return $items;
+    }
+
+    /**
+     * Union of allowed read-only `hostPath` prefixes declared under `exceptions:`.
+     *
+     * @return list<string>
+     */
+    public function allowedHostPathPrefixes(): array
+    {
+        $prefixes = [];
+        foreach ($this->declaredExceptions() as $exception) {
+            if ($exception['kind'] === 'hostPath') {
+                foreach ($exception['paths'] as $path) {
+                    $prefixes[] = $path;
+                }
+            }
+        }
+
+        return array_values(array_unique($prefixes));
+    }
+
     /**
      * Normalized post-install / post-update HTTP `setup:` steps.
      *

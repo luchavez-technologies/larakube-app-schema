@@ -48,6 +48,30 @@ final class Vocabulary
         'vpn',
         'monitoring',
         'chat',
+        'database',
+        'redis',
+        's3',
+    ];
+
+    /** Platform capabilities eligible for `exceptions:` (ADR 0048 / ADR 0054). */
+    public const array PLATFORM_CAPABILITIES = [
+        'kubernetes_login',
+        'oidc_provider',
+        'secrets_backend',
+        'dns',
+        'monitoring',
+        'vpn',
+        'database',
+        'redis',
+        's3',
+    ];
+
+    /** Sandbox exceptions permitted only on platform packages with staff approval. */
+    public const array ALLOWED_EXCEPTION_KINDS = [
+        'ClusterRole',
+        'ClusterRoleBinding',
+        'DaemonSet',
+        'hostPath',
     ];
 
     /** Built-in CLI tools that satisfy capabilities until they become packages. */

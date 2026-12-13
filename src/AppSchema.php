@@ -75,6 +75,7 @@ final class AppSchema
         $this->validateFileSets($spec, $errors);
         $this->validateProvides($spec, $errors);
         $this->validateAppDependencies($spec, $errors);
+        $this->validateExceptions($spec, $community, $errors);
         $this->validatePorts($spec, $errors);
         $this->validateSetup($spec, $errors);
         $this->validateHosts($spec, $errors);
@@ -145,6 +146,60 @@ final class AppSchema
                 } catch (InvalidArgumentException $e) {
                     $errors[] = "{$label}.when: {$e->getMessage()}";
                 }
+            }
+        }
+    }
+
+    /**
+     * `exceptions:` permits `ClusterRole`, `ClusterRoleBinding`, `DaemonSet`, and read-only
+     * `hostPath` (with explicit path prefixes), strictly for platform packages.
+     *
+     * @param  list<string>  $errors
+     */
+    private function validateExceptions(AppSpec $spec, bool $community, array &$errors): void
+    {
+        if ($spec->exceptions === []) {
+            return;
+        }
+
+        if ($community) {
+            $errors[] = 'Community app releases may never declare "exceptions:".';
+        }
+
+        if (! $spec->isPlatformPackage()) {
+            $errors[] = 'Only platform packages (providing one of: '.implode(', ', Vocabulary::PLATFORM_CAPABILITIES).') may declare "exceptions:".';
+        }
+
+        foreach ($spec->exceptions as $index => $exception) {
+            $unknown = array_diff(array_keys($exception), ['kind', 'reason', 'paths']);
+            if ($unknown !== []) {
+                $errors[] = "exceptions[{$index}] contains unexpected key(s): ".implode(', ', $unknown).'.';
+            }
+
+            $kind = $exception['kind'] ?? null;
+            if (! is_string($kind) || ! in_array($kind, Vocabulary::ALLOWED_EXCEPTION_KINDS, true)) {
+                $errors[] = "exceptions[{$index}].kind must be one of: ".implode(', ', Vocabulary::ALLOWED_EXCEPTION_KINDS).'.';
+                $kind = '';
+            }
+
+            $reason = $exception['reason'] ?? null;
+            if (! is_string($reason) || trim($reason) === '') {
+                $errors[] = "exceptions[{$index}] must declare both kind and reason.";
+            }
+
+            if ($kind === 'hostPath') {
+                $paths = $exception['paths'] ?? null;
+                if (! is_array($paths) || $paths === [] || ! array_is_list($paths)) {
+                    $errors[] = "exceptions[{$index}].paths must be a non-empty list of hostPath prefixes.";
+                } else {
+                    foreach ($paths as $p) {
+                        if (! is_string($p) || ! str_starts_with($p, '/') || str_contains($p, '..') || rtrim($p, '/') === '') {
+                            $errors[] = "exceptions[{$index}].paths entries must be safe absolute path prefixes (not '/').";
+                        }
+                    }
+                }
+            } elseif (array_key_exists('paths', $exception)) {
+                $errors[] = "exceptions[{$index}].paths is only allowed for kind 'hostPath'.";
             }
         }
     }
@@ -818,16 +873,6 @@ final class AppSchema
         if ($spec->manifests === []) {
             $errors[] = 'At least one entry in "manifests" is required.';
         }
-
-        if ($community && $spec->exceptions !== []) {
-            $errors[] = 'Community app releases may never declare "exceptions:".';
-        }
-
-        foreach ($spec->exceptions as $index => $exception) {
-            if ((string) ($exception['kind'] ?? '') === '' || (string) ($exception['reason'] ?? '') === '') {
-                $errors[] = "exceptions[{$index}] must declare both kind and reason.";
-            }
-        }
     }
 
     /**
@@ -1136,8 +1181,8 @@ final class AppSchema
                 $this->validateSecret($doc, $file, $errors);
             }
 
-            if (in_array($kind, ['Deployment', 'StatefulSet', 'Job', 'CronJob'], true)) {
-                $this->validateWorkloadSecurity($doc, $kind, $file, $errors);
+            if (in_array($kind, ['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob'], true)) {
+                $this->validateWorkloadSecurity($doc, $kind, $file, $community, $spec, $errors);
                 if (in_array($kind, ['Deployment', 'StatefulSet'], true)) {
                     $this->validateEnvLayering($doc, $file, $isPatch, $defaultEnvKeys, $errors);
                 }
@@ -1150,10 +1195,10 @@ final class AppSchema
      */
     private function validateKindAndExceptions(string $kind, string $file, bool $community, AppSpec $spec, array &$errors): void
     {
-        if (in_array($kind, ['ClusterRole', 'ClusterRoleBinding'], true)) {
-            $exempt = ! $community && $this->hasExceptionForKind($spec, $kind);
+        if (in_array($kind, ['ClusterRole', 'ClusterRoleBinding', 'DaemonSet'], true)) {
+            $exempt = ! $community && $spec->isPlatformPackage() && $this->hasExceptionForKind($spec, $kind);
             if (! $exempt) {
-                $errors[] = "Manifest '{$file}' uses forbidden kind '{$kind}' without an official exceptions entry.";
+                $errors[] = "Manifest '{$file}' uses forbidden kind '{$kind}' without a platform exceptions entry.";
             }
 
             return;
@@ -1216,7 +1261,7 @@ final class AppSchema
      * @param  array<string, mixed>  $doc
      * @param  list<string>  $errors
      */
-    private function validateWorkloadSecurity(array $doc, string $kind, string $file, array &$errors): void
+    private function validateWorkloadSecurity(array $doc, string $kind, string $file, bool $community, AppSpec $spec, array &$errors): void
     {
         $podSpec = $kind === 'CronJob'
             ? ($doc['spec']['jobTemplate']['spec']['template']['spec'] ?? [])
@@ -1234,9 +1279,28 @@ final class AppSchema
             $errors[] = "Manifest '{$file}' sets hostPID: true, which is forbidden.";
         }
 
+        $hostPathAllowed = ! $community && $spec->isPlatformPackage() && $this->hasExceptionForKind($spec, 'hostPath');
+        $allowedPrefixes = $hostPathAllowed ? $spec->allowedHostPathPrefixes() : [];
+        $hostPathVolumes = [];
+
         foreach ((array) ($podSpec['volumes'] ?? []) as $volume) {
-            if (is_array($volume) && array_key_exists('hostPath', $volume)) {
+            if (! is_array($volume) || ! array_key_exists('hostPath', $volume)) {
+                continue;
+            }
+
+            if (! $hostPathAllowed) {
                 $errors[] = "Manifest '{$file}' uses hostPath volume, which is forbidden.";
+
+                continue;
+            }
+
+            $volName = is_string($volume['name'] ?? null) ? $volume['name'] : '';
+            $volPath = is_string($volume['hostPath']['path'] ?? null) ? trim($volume['hostPath']['path']) : '';
+            if ($volPath === '' || ! str_starts_with($volPath, '/') || str_contains($volPath, '..') || ! $this->pathMatchesAllowedPrefixes($volPath, $allowedPrefixes)) {
+                $errors[] = "Manifest '{$file}' hostPath '{$volPath}' is not covered by an allowed exceptions[].paths prefix.";
+            }
+            if ($volName !== '') {
+                $hostPathVolumes[] = $volName;
             }
         }
 
@@ -1254,8 +1318,28 @@ final class AppSchema
                         $errors[] = "Manifest '{$file}' sets hostPort on container '{$containerName}'; declare public ports under top-level ports: in app.yaml instead.";
                     }
                 }
+                foreach ((array) ($container['volumeMounts'] ?? []) as $mount) {
+                    $mountName = is_array($mount) && is_string($mount['name'] ?? null) ? $mount['name'] : '';
+                    if ($mountName !== '' && in_array($mountName, $hostPathVolumes, true) && ($mount['readOnly'] ?? false) !== true) {
+                        $errors[] = "Manifest '{$file}' mounts hostPath volume '{$mountName}' without readOnly: true; only read-only hostPath mounts are permitted.";
+                    }
+                }
             }
         }
+    }
+
+    /** @param  list<string>  $prefixes */
+    private function pathMatchesAllowedPrefixes(string $path, array $prefixes): bool
+    {
+        $normalized = rtrim($path, '/');
+        foreach ($prefixes as $prefix) {
+            $cleanPrefix = rtrim($prefix, '/');
+            if ($normalized === $cleanPrefix || str_starts_with($normalized, $cleanPrefix.'/')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
