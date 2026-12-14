@@ -853,3 +853,57 @@ YAML,
     expect(implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($unlistedDir))->errors))
         ->toContain("hostPath '/etc/shadow' is not covered");
 });
+
+function headersMiddleware(string $name = '${name}-headers', string $spec = "  headers:\n    customRequestHeaders:\n      CF-Connecting-IP: \"\""): string
+{
+    return <<<YAML
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: {$name}
+  namespace: \${namespace}
+spec:
+{$spec}
+YAML;
+}
+
+test('an app may ship a Traefik Middleware of an allowed type and add it to a host', function (): void {
+    $yaml = minimalValidAppYaml(['extra' => "hosts:\n  - prefix: app\n    port: 80\n    middlewares: [\"\${name}-headers\"]\n"]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()."\n".headersMiddleware()]);
+    $result = (new AppSchema)->validate(AppSpec::fromDirectory($dir));
+
+    expect($result->isValid())->toBeTrue(implode("\n", $result->errors))
+        ->and(AppSpec::fromDirectory($dir)->hostMiddlewares(0))->toBe(['${name}-headers']);
+});
+
+test('a shipped Middleware must be one allowed type, use traefik.io/v1alpha1 and avoid LaraKube\'s names', function (string $middleware, string $error): void {
+    $dir = writeTempApp(minimalValidAppYaml(), ['manifests/shared.yaml' => minimalValidManifest()."\n".$middleware]);
+
+    expect(implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($dir))->errors))->toContain($error);
+})->with([
+    'forwardAuth' => [headersMiddleware(spec: "  forwardAuth:\n    address: http://evil.example/auth"), 'must set exactly one of'],
+    'chain' => [headersMiddleware(spec: "  chain:\n    middlewares:\n      - name: sso-forwardauth\n        namespace: other"), 'must set exactly one of'],
+    'errors' => [headersMiddleware(spec: "  errors:\n    status: [\"500\"]\n    service:\n      name: other\n      namespace: other\n      port: 80\n    query: /"), 'must set exactly one of'],
+    'plugin' => [headersMiddleware(spec: "  plugin:\n    anything: {}"), 'must set exactly one of'],
+    'two types' => [headersMiddleware(spec: "  compress: {}\n  retry:\n    attempts: 2"), 'must set exactly one of'],
+    'no type' => [headersMiddleware(spec: '  {}'), 'must set exactly one of'],
+    'old apiVersion' => [str_replace('traefik.io/v1alpha1', 'traefik.containo.us/v1alpha1', headersMiddleware()), 'must use apiVersion traefik.io/v1alpha1'],
+    'SSO name' => [headersMiddleware(name: 'sso-forwardauth'), "name 'sso-forwardauth' is reserved"],
+    'VPN-only name' => [headersMiddleware(name: 'sample-vpn-only-${instance}'), 'is reserved'],
+    'other namespace' => [str_replace('${namespace}', 'kube-system', headersMiddleware()), "must be '\${namespace}'"],
+]);
+
+test('hosts.middlewares may only name Middlewares the app ships', function (string $middlewares, string $error): void {
+    $yaml = minimalValidAppYaml(['extra' => "hosts:\n  - prefix: app\n    port: 80\n    middlewares: {$middlewares}\n"]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()."\n".headersMiddleware()]);
+
+    expect(implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($dir))->errors))->toContain($error);
+})->with([
+    'not shipped' => ['[missing-headers]', "names 'missing-headers', but no manifest ships"],
+    'another namespace' => ['[kube-system-admin@kubernetescrd]', 'not references to other namespaces or providers'],
+    'a file provider' => ['["admin@file"]', 'not references to other namespaces or providers'],
+    'LaraKube SSO' => ['[sso-forwardauth]', "can't name 'sso-forwardauth'"],
+    'LaraKube VPN-only' => ['["sample-vpn-only-${instance}"]', 'can\'t name'],
+    'not a list' => ['headers', 'must be a list of Middleware names'],
+]);
