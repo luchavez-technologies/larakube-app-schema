@@ -66,6 +66,36 @@ final class Vocabulary
         's3',
     ];
 
+    /**
+     * Traefik Middleware types an app may ship. Each one only changes the app's own requests and
+     * responses. Left out on purpose: forwardAuth (calls another service), chain and errors (point
+     * at other middlewares or services, possibly in other namespaces), plugin (runs code), and
+     * basicAuth/digestAuth (read a Secret).
+     */
+    public const array ALLOWED_MIDDLEWARE_TYPES = [
+        'headers',
+        'stripPrefix',
+        'stripPrefixRegex',
+        'addPrefix',
+        'replacePath',
+        'replacePathRegex',
+        'redirectScheme',
+        'redirectRegex',
+        'compress',
+        'buffering',
+        'rateLimit',
+        'inFlightReq',
+        'retry',
+        'ipAllowList',
+        'contentType',
+    ];
+
+    /**
+     * Middleware names LaraKube itself puts in an app's namespace: the SSO ForwardAuth middleware.
+     * Any name containing `vpn-only` is reserved too, for the VPN-only middleware.
+     */
+    public const array RESERVED_MIDDLEWARE_NAMES = ['sso-forwardauth'];
+
     /** Sandbox exceptions permitted only on platform packages with staff approval. */
     public const array ALLOWED_EXCEPTION_KINDS = [
         'ClusterRole',

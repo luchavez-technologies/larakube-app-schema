@@ -256,6 +256,22 @@ final readonly class AppSpec
         return $instance === '' ? $stem : "{$stem}-{$instance}";
     }
 
+    /**
+     * The Middlewares the app ships that `hosts[i].middlewares` adds to that host's Ingress, by
+     * name, unrendered (they may hold `${name}` and `${instance}`).
+     *
+     * @return list<string>
+     */
+    public function hostMiddlewares(int $index): array
+    {
+        $names = $this->hosts[$index]['middlewares'] ?? [];
+        if (! is_array($names)) {
+            return [];
+        }
+
+        return array_values(array_filter($names, static fn (mixed $name): bool => is_string($name) && $name !== ''));
+    }
+
     /** The app's VPN-only Middleware: `wiring.vpn.middleware_name`, or `<slug>-vpn-only-<instance>`. */
     public function vpnMiddlewareName(string $instance): string
     {

@@ -35,7 +35,11 @@ final class AppSchema
         'NetworkPolicy',
         'PodDisruptionBudget',
         'HorizontalPodAutoscaler',
+        'Middleware',
     ];
+
+    /** A Middleware's name: lowercase letters, digits and dashes, with `${name}` and `${instance}`. */
+    private const string MIDDLEWARE_NAME_PATTERN = '/^(?:[a-z0-9-]|\$\{(?:name|instance)\})+$/';
 
     /** @var list<string> */
     private const array FIXED_PLACEHOLDERS = [
@@ -99,6 +103,9 @@ final class AppSchema
      * - `service: <component>`: served by that component's Service instead of the first one's.
      * - `when: <expression>`: given an Ingress only while the expression holds.
      *
+     * Any host may list `middlewares:`, the names of Traefik Middlewares the app's own manifests
+     * ship. LaraKube adds them to that host's Ingress after its own VPN-only and SSO middlewares.
+     *
      * @param  list<string>  $errors
      */
     private function validateHosts(AppSpec $spec, array &$errors): void
@@ -135,6 +142,10 @@ final class AppSchema
                 }
             }
 
+            if (array_key_exists('middlewares', $host)) {
+                $this->validateHostMiddlewares($host['middlewares'], $label, $errors);
+            }
+
             if (array_key_exists('when', $host)) {
                 if (! is_string($host['when']) || $host['when'] === '') {
                     $errors[] = "{$label}.when must be a condition.";
@@ -148,6 +159,66 @@ final class AppSchema
                 }
             }
         }
+    }
+
+    /**
+     * @param  list<string>  $errors
+     */
+    private function validateHostMiddlewares(mixed $middlewares, string $label, array &$errors): void
+    {
+        if (! is_array($middlewares) || ! array_is_list($middlewares)) {
+            $errors[] = "{$label}.middlewares must be a list of Middleware names.";
+
+            return;
+        }
+
+        foreach ($middlewares as $name) {
+            if (! is_string($name) || preg_match(self::MIDDLEWARE_NAME_PATTERN, $name) !== 1) {
+                $errors[] = "{$label}.middlewares entries must be names of Middlewares the app ships (lowercase letters, digits, dashes, \${name} and \${instance}), not references to other namespaces or providers.";
+
+                continue;
+            }
+
+            if ($this->isReservedMiddlewareName($name)) {
+                $errors[] = "{$label}.middlewares can't name '{$name}': LaraKube attaches its own VPN-only and SSO middlewares.";
+            }
+        }
+    }
+
+    /**
+     * An app may ship a Traefik Middleware of one allowed type, in its own namespace, under a name
+     * that isn't LaraKube's own.
+     *
+     * @param  array<string, mixed>  $doc
+     * @param  list<string>  $errors
+     */
+    private function validateMiddleware(array $doc, string $file, array &$errors): ?string
+    {
+        if (($doc['apiVersion'] ?? null) !== 'traefik.io/v1alpha1') {
+            $errors[] = "Manifest '{$file}' Middleware must use apiVersion traefik.io/v1alpha1.";
+        }
+
+        $name = $doc['metadata']['name'] ?? null;
+        if (! is_string($name) || preg_match(self::MIDDLEWARE_NAME_PATTERN, $name) !== 1) {
+            $errors[] = "Manifest '{$file}' Middleware needs a metadata.name of lowercase letters, digits, dashes, \${name} and \${instance}.";
+            $name = null;
+        } elseif ($this->isReservedMiddlewareName($name)) {
+            $errors[] = "Manifest '{$file}' Middleware name '{$name}' is reserved for LaraKube's own VPN-only or SSO middleware.";
+        }
+
+        $spec = $doc['spec'] ?? null;
+        $types = is_array($spec) ? array_keys($spec) : [];
+        if (count($types) !== 1 || ! in_array($types[0], Vocabulary::ALLOWED_MIDDLEWARE_TYPES, true)) {
+            $label = $name ?? 'unnamed';
+            $errors[] = "Manifest '{$file}' Middleware '{$label}' must set exactly one of: ".implode(', ', Vocabulary::ALLOWED_MIDDLEWARE_TYPES).'.';
+        }
+
+        return $name;
+    }
+
+    private function isReservedMiddlewareName(string $name): bool
+    {
+        return in_array($name, Vocabulary::RESERVED_MIDDLEWARE_NAMES, true) || str_contains($name, 'vpn-only');
     }
 
     /**
@@ -1048,6 +1119,7 @@ final class AppSchema
         }
 
         $defaultEnvKeys = $spec->declaredDefaultEnvKeys();
+        $middlewareNames = [];
 
         foreach ($spec->manifestFiles() as $entry) {
             $relative = $entry['file'];
@@ -1095,7 +1167,17 @@ final class AppSchema
                 $errors[] = "Manifest '{$relative}' hardcodes '.svc.cluster.local' while requires.<service> is declared; use \${requires.<service>.*} placeholders instead.";
             }
 
-            $this->validateParsedManifestDocuments($raw, $relative, $isPatch, $community, $spec, $defaultEnvKeys, $errors);
+            $this->validateParsedManifestDocuments($raw, $relative, $isPatch, $community, $spec, $defaultEnvKeys, $errors, $middlewareNames);
+        }
+
+        foreach ($spec->hosts as $index => $host) {
+            $prefix = (string) ($host['prefix'] ?? '');
+            $label = $prefix !== '' ? "hosts.{$prefix}" : "hosts[{$index}]";
+            foreach ($spec->hostMiddlewares($index) as $name) {
+                if (! in_array($name, $middlewareNames, true)) {
+                    $errors[] = "{$label}.middlewares names '{$name}', but no manifest ships a Middleware by that name.";
+                }
+            }
         }
     }
 
@@ -1137,6 +1219,7 @@ final class AppSchema
     /**
      * @param  list<string>  $defaultEnvKeys
      * @param  list<string>  $errors
+     * @param  list<string>  $middlewareNames  the Middlewares the manifests ship, by name
      */
     private function validateParsedManifestDocuments(
         string $raw,
@@ -1146,6 +1229,7 @@ final class AppSchema
         AppSpec $spec,
         array $defaultEnvKeys,
         array &$errors,
+        array &$middlewareNames = [],
     ): void {
         $sanitized = preg_replace('/^(\s*)\$\{(labels_yaml|ingress\.annotations_yaml)\}\s*$/m', '$1__$2__: true', $raw) ?? $raw;
         $sanitized = preg_replace('/:\s*(\$\{[^}]+\})(\s*(?:#.*)?)$/m', ': "$1"$2', $sanitized) ?? $sanitized;
@@ -1179,6 +1263,13 @@ final class AppSchema
 
             if ($kind === 'Secret') {
                 $this->validateSecret($doc, $file, $errors);
+            }
+
+            if ($kind === 'Middleware') {
+                $name = $this->validateMiddleware($doc, $file, $errors);
+                if ($name !== null) {
+                    $middlewareNames[] = $name;
+                }
             }
 
             if (in_array($kind, ['Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob'], true)) {
