@@ -2,6 +2,11 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.7.0 - 2026-12-18
+
+- Add `EnvSecrets`: the secret name patterns and value checks, shared by the LaraKube CLI's env key classifier.
+- Add `StoreEnv`: the env keys a store package sets for each framework, database engine, Redis and storage, each framework's forced and suggested values, and `StoreEnv::plan()` for a version's `.env.example`. LaraKube Cloud uses it to draw the store form.
+
 ## v0.6.1 - 2026-12-18
 
 - Refuse a manifest that reads an input with `env` as `${input:<key>}`: those inputs are stored in the app's custom env and never saved with its inputs, so the placeholder would render empty on a reinstall.
