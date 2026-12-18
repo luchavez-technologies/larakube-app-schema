@@ -907,3 +907,47 @@ test('hosts.middlewares may only name Middlewares the app ships', function (stri
     'LaraKube VPN-only' => ['["sample-vpn-only-${instance}"]', 'can\'t name'],
     'not a list' => ['headers', 'must be a list of Middleware names'],
 ]);
+
+test('refuses a manifest that reads an env input as a placeholder', function (): void {
+    $yaml = minimalValidAppYaml([
+        'extra' => <<<'YAML'
+inputs:
+  - key: stripe_secret
+    type: secret
+    env: STRIPE_SECRET
+  - key: workspace_title
+    type: string
+YAML,
+    ]);
+
+    $manifest = <<<'YAML'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${name}
+  namespace: ${namespace}
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: ${image:app}
+          envFrom:
+            - configMapRef:
+                name: ${custom_env_configmap}
+            - secretRef:
+                name: ${custom_env_secret}
+          env:
+            - name: TITLE
+              value: ${input:workspace_title}
+            - name: STRIPE
+              value: ${input:stripe_secret}
+YAML;
+
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => $manifest]);
+    $result = (new AppSchema)->validate(AppSpec::fromDirectory($dir));
+    $joined = implode("\n", $result->errors);
+
+    expect($joined)->toContain("uses '\${input:stripe_secret}', but input 'stripe_secret' goes to env key STRIPE_SECRET")
+        ->and($joined)->not->toContain('workspace_title');
+});

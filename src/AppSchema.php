@@ -1161,7 +1161,7 @@ final class AppSchema
                 continue;
             }
 
-            $this->validatePlaceholders($raw, $relative, $errors);
+            $this->validatePlaceholders($raw, $relative, $spec, $errors);
 
             if ($spec->requires !== [] && str_contains($raw, '.svc.cluster.local')) {
                 $errors[] = "Manifest '{$relative}' hardcodes '.svc.cluster.local' while requires.<service> is declared; use \${requires.<service>.*} placeholders instead.";
@@ -1184,8 +1184,17 @@ final class AppSchema
     /**
      * @param  list<string>  $errors
      */
-    private function validatePlaceholders(string $raw, string $file, array &$errors): void
+    private function validatePlaceholders(string $raw, string $file, AppSpec $spec, array &$errors): void
     {
+        // An input with `env` is stored in the app's custom env and never saved with its inputs, so a
+        // manifest can't read it as a placeholder: a reinstall would render it empty.
+        $envInputs = [];
+        foreach ($spec->inputs as $input) {
+            if (is_string($input['key'] ?? null) && is_string($input['env'] ?? null) && $input['env'] !== '') {
+                $envInputs[$input['key']] = $input['env'];
+            }
+        }
+
         // `$${...}` is a literal `${...}` in the output, not a placeholder.
         $raw = str_replace('$${', '', $raw);
         if (preg_match_all('/\$\{([^}]*)\}/', $raw, $matches) === false) {
@@ -1195,6 +1204,9 @@ final class AppSchema
         foreach (array_unique($matches[1]) as $token) {
             if (! $this->isAllowedPlaceholder($token)) {
                 $errors[] = "Manifest '{$file}' uses unknown placeholder '\${{$token}}'.";
+            } elseif (str_starts_with($token, 'input:') && isset($envInputs[substr($token, 6)])) {
+                $key = substr($token, 6);
+                $errors[] = "Manifest '{$file}' uses '\${{$token}}', but input '{$key}' goes to env key {$envInputs[$key]}: read it from the app's custom env instead.";
             }
         }
     }
