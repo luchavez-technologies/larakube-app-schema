@@ -69,7 +69,18 @@ final readonly class AppSpec
         public bool $invalidVpsOnly = false,
         public array $setup = [],
         public ?string $appVersion = null,
+        public ?string $credentialsToken = null,
     ) {}
+
+    /**
+     * The name of the Secret holding the app's generated credentials: `{component}-credentials-{instance}`,
+     * or another token in its place when the package names one (`credentials_token`), so an install made
+     * before the package keeps its Secret.
+     */
+    public function credentialsSecretName(string $instance): string
+    {
+        return $this->tokenName($this->credentialsToken ?? 'credentials', $instance);
+    }
 
     /**
      * The version people see: the upstream app's (`app_version`), or the package's own when the
@@ -192,6 +203,9 @@ final readonly class AppSpec
             directory: $directory !== null ? rtrim($directory, '/') : null,
             appVersion: array_key_exists('app_version', $parsed) && $parsed['app_version'] !== null
                 ? (is_scalar($parsed['app_version']) ? (string) $parsed['app_version'] : '')
+                : null,
+            credentialsToken: array_key_exists('credentials_token', $parsed) && $parsed['credentials_token'] !== null
+                ? (is_scalar($parsed['credentials_token']) ? (string) $parsed['credentials_token'] : '')
                 : null,
         );
     }

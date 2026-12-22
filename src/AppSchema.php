@@ -41,6 +41,9 @@ final class AppSchema
     /** A Middleware's name: lowercase letters, digits and dashes, with `${name}` and `${instance}`. */
     private const string MIDDLEWARE_NAME_PATTERN = '/^(?:[a-z0-9-]|\$\{(?:name|instance)\})+$/';
 
+    /** Tokens of the Secrets and ConfigMaps LaraKube makes for an app itself, which credentials_token may not take. */
+    public const array RESERVED_SECRET_TOKENS = ['custom', 'defaults', 'app-spec', 'sso', 'oidc', 'meet', 'mail', 'smtp', 'database', 'redis', 'storage'];
+
     /** @var list<string> */
     private const array FIXED_PLACEHOLDERS = [
         'app.slug',
@@ -909,6 +912,14 @@ final class AppSchema
 
         if (preg_match('/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/', $spec->version) !== 1) {
             $errors[] = "Version '{$spec->version}' must follow SemVer (e.g. 1.0.0).";
+        }
+
+        if ($spec->credentialsToken !== null) {
+            if (preg_match('/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/', $spec->credentialsToken) !== 1 || strlen($spec->credentialsToken) > 30) {
+                $errors[] = "credentials_token '{$spec->credentialsToken}' must be lowercase letters, digits and dashes (at most 30), like secrets.";
+            } elseif (in_array($spec->credentialsToken, self::RESERVED_SECRET_TOKENS, true)) {
+                $errors[] = "credentials_token '{$spec->credentialsToken}' names a Secret LaraKube already makes for the app; pick another.";
+            }
         }
 
         if ($spec->appVersion !== null && preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/', $spec->appVersion) !== 1) {

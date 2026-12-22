@@ -975,3 +975,21 @@ test('an upstream version that is not a plain version string is refused', functi
     'spaces' => ['"2.47 beta"'],
     'a list' => ['[1, 2]'],
 ]);
+
+test('the credentials Secret keeps its usual name unless the package names another token', function (): void {
+    $usual = AppSpec::fromDirectory(writeTempApp(minimalValidAppYaml(), ['manifests/shared.yaml' => minimalValidManifest()]));
+    $named = AppSpec::fromDirectory(writeTempApp(minimalValidAppYaml(['extra' => 'credentials_token: secrets']), ['manifests/shared.yaml' => minimalValidManifest()]));
+
+    expect($usual->credentialsSecretName('vault-example-com'))->toBe('sample-credentials-vault-example-com')
+        ->and($named->credentialsSecretName('vault-example-com'))->toBe('sample-secrets-vault-example-com')
+        ->and((new AppSchema)->validate($named)->isValid())->toBeTrue();
+});
+
+test('a credentials token that is malformed or taken by LaraKube is refused', function (string $token, string $error): void {
+    $spec = AppSpec::fromDirectory(writeTempApp(minimalValidAppYaml(['extra' => "credentials_token: {$token}"]), ['manifests/shared.yaml' => minimalValidManifest()]));
+
+    expect(implode("\n", (new AppSchema)->validate($spec)->errors))->toContain($error);
+})->with([
+    'uppercase' => ['Secrets', 'must be lowercase letters'],
+    'taken' => ['custom', 'names a Secret LaraKube already makes'],
+]);
