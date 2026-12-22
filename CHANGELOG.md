@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.9.0 - 2026-12-22
+
+A package can name the token of its credentials Secret with `credentials_token` (default `credentials`), so an install made before the package keeps its Secret. `AppSpec::credentialsSecretName()` gives the name.
+
 ## v0.8.0 - 2026-12-22
 
 - A package can name the version of the app it runs as `app_version`, shown to people via `AppSpec::displayVersion()`. `version` stays the package's own release number, bumped on every change, packaging-only ones included.
