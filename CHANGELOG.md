@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.8.0 - 2026-12-22
+
+- A package can name the version of the app it runs as `app_version`, shown to people via `AppSpec::displayVersion()`. `version` stays the package's own release number, bumped on every change, packaging-only ones included.
+
 ## v0.7.0 - 2026-12-18
 
 - Add `EnvSecrets`: the secret name patterns and value checks, shared by the LaraKube CLI's env key classifier.
