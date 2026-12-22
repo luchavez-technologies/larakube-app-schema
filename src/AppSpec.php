@@ -68,7 +68,17 @@ final readonly class AppSpec
         public bool $vpsOnly = false,
         public bool $invalidVpsOnly = false,
         public array $setup = [],
+        public ?string $appVersion = null,
     ) {}
+
+    /**
+     * The version people see: the upstream app's (`app_version`), or the package's own when the
+     * package doesn't say. `version` is the package's release number, bumped on every change.
+     */
+    public function displayVersion(): string
+    {
+        return $this->appVersion ?? $this->version;
+    }
 
     public static function fromDirectory(string $directory): self
     {
@@ -180,6 +190,9 @@ final readonly class AppSpec
             invalidVpsOnly: $invalidVpsOnly,
             setup: $setup,
             directory: $directory !== null ? rtrim($directory, '/') : null,
+            appVersion: array_key_exists('app_version', $parsed) && $parsed['app_version'] !== null
+                ? (is_scalar($parsed['app_version']) ? (string) $parsed['app_version'] : '')
+                : null,
         );
     }
 

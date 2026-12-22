@@ -951,3 +951,27 @@ YAML;
     expect($joined)->toContain("uses '\${input:stripe_secret}', but input 'stripe_secret' goes to env key STRIPE_SECRET")
         ->and($joined)->not->toContain('workspace_title');
 });
+
+test('the upstream version is shown when the package names one, its own version otherwise', function (): void {
+    $withUpstream = AppSpec::fromDirectory(writeTempApp(minimalValidAppYaml(['extra' => 'app_version: 2.47.7']), ['manifests/shared.yaml' => minimalValidManifest()]));
+    $without = AppSpec::fromDirectory(writeTempApp(minimalValidAppYaml(), ['manifests/shared.yaml' => minimalValidManifest()]));
+
+    expect($withUpstream->version)->toBe('1.0.0')
+        ->and($withUpstream->appVersion)->toBe('2.47.7')
+        ->and($withUpstream->displayVersion())->toBe('2.47.7')
+        ->and((new AppSchema)->validate($withUpstream)->isValid())->toBeTrue()
+        ->and($without->appVersion)->toBeNull()
+        ->and($without->displayVersion())->toBe('1.0.0');
+});
+
+test('an upstream version that is not a plain version string is refused', function (string $value): void {
+    $spec = AppSpec::fromDirectory(writeTempApp(minimalValidAppYaml(['extra' => "app_version: {$value}"]), ['manifests/shared.yaml' => minimalValidManifest()]));
+
+    expect((new AppSchema)->validate($spec)->errors)->toContain(
+        "app_version '".((string) $spec->appVersion)."' must be the upstream app's version, like 2.47.7 (letters, digits, '.', '_', '+', '-').",
+    );
+})->with([
+    'empty' => ['""'],
+    'spaces' => ['"2.47 beta"'],
+    'a list' => ['[1, 2]'],
+]);

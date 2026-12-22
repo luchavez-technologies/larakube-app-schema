@@ -911,6 +911,10 @@ final class AppSchema
             $errors[] = "Version '{$spec->version}' must follow SemVer (e.g. 1.0.0).";
         }
 
+        if ($spec->appVersion !== null && preg_match('/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/', $spec->appVersion) !== 1) {
+            $errors[] = "app_version '{$spec->appVersion}' must be the upstream app's version, like 2.47.7 (letters, digits, '.', '_', '+', '-').";
+        }
+
         if ($spec->category === '') {
             $errors[] = 'Top-level "category" is required.';
         }
