@@ -17,12 +17,14 @@ final class StoreEnv
      * - `forced`: what every install gets, whatever the publisher picks;
      * - `suggested`: what a key gets when the publisher leaves it alone, though it stays theirs to choose;
      * - `secret`: keys the framework treats as secret whatever their name;
-     * - `build_prefixes`: keys baked into the image build, which are never secret by name.
+     * - `build_prefixes`: keys baked into the image build, which are never secret by name;
+     * - `database` and `redis`, when the framework has names of its own for them: the extra keys the
+     *   package sets for an engine, and for Redis.
      *
-     * @var array<string, array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>}>
+     * @var array<string, array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>, database?: array<string, list<string>>, redis?: list<string>}>
      */
     public const array FRAMEWORKS = [
-        'laravel' => self::LARAVEL_FAMILY,
+        'laravel' => self::LARAVEL_PHP,
         'laravel-go' => self::LARAVEL_FAMILY,
         'laravel-rust' => self::LARAVEL_FAMILY,
     ];
@@ -58,7 +60,22 @@ final class StoreEnv
         'build_prefixes' => ['VITE_'],
     ];
 
-    /** @return array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>} */
+    /** Laravel PHP reads its database from DB_URL and DB_*, and has its own Redis and maintenance keys. */
+    private const array LARAVEL_PHP = [
+        'forced' => ['APP_ENV' => 'production', 'APP_DEBUG' => 'false'],
+        'suggested' => ['LOG_CHANNEL' => 'stderr', 'LOG_LEVEL' => 'info'],
+        'secret' => [],
+        'build_prefixes' => ['VITE_'],
+        'database' => [
+            'postgres' => ['DB_URL', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME'],
+            'mysql' => ['DB_URL', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME'],
+            'mariadb' => ['DB_URL', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME'],
+            'sqlite' => ['DB_DATABASE'],
+        ],
+        'redis' => ['REDIS_HOST', 'REDIS_PORT', 'APP_MAINTENANCE_DRIVER', 'APP_MAINTENANCE_STORE'],
+    ];
+
+    /** @return array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>, database?: array<string, list<string>>, redis?: list<string>} */
     public static function framework(?string $framework): array
     {
         return self::FRAMEWORKS[$framework ?? ''] ?? ['forced' => [], 'suggested' => [], 'secret' => [], 'build_prefixes' => []];
@@ -75,10 +92,10 @@ final class StoreEnv
         $framework = self::framework(self::text($blueprint['framework'] ?? null) ?? 'laravel-rust');
         $keys = [...self::ALWAYS, ...array_keys($framework['forced'])];
         foreach (self::list($blueprint, 'database', 'databases') as $engine) {
-            $keys = [...$keys, ...(self::DATABASE[$engine] ?? [])];
+            $keys = [...$keys, ...(self::DATABASE[$engine] ?? []), ...($framework['database'][$engine] ?? [])];
         }
         if (in_array('redis', self::list($blueprint, 'cacheDriver', 'cacheDrivers'), true) || self::text($blueprint['queueDriver'] ?? null) === 'redis') {
-            $keys = [...$keys, ...self::REDIS];
+            $keys = [...$keys, ...self::REDIS, ...($framework['redis'] ?? [])];
         }
         if (self::list($blueprint, 'objectStorage', 'objectStorages') !== []) {
             $keys = [...$keys, ...self::STORAGE];

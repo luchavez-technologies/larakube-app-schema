@@ -55,3 +55,10 @@ it('leaves secrets and empty keys out by default, and follows the app\'s own ove
         ->and($rows['PUBLIC_KEY_ID'])->toMatchArray(['by_default' => 'fixed', 'secret' => false])
         ->and($rows['BRAND'])->toMatchArray(['by_default' => 'skip', 'secret' => true]);
 });
+
+it('sets Laravel PHP\'s own database and Redis keys', function (): void {
+    $keys = StoreEnv::setByPackage(['framework' => 'laravel', 'database' => 'postgres', 'cacheDriver' => 'redis']);
+
+    expect($keys)->toContain('DB_URL', 'DB_HOST', 'DATABASE_URL', 'REDIS_HOST', 'REDIS_URL')
+        ->and(StoreEnv::setByPackage(['framework' => 'laravel-go', 'database' => 'postgres']))->not->toContain('DB_HOST');
+});
