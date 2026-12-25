@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.9.1 - 2026-12-25
+
+Store env rules now cover Laravel PHP apps (`laravel`), the same as Laravel Go and Laravel Rust.
+
 ## v0.9.0 - 2026-12-22
 
 A package can name the token of its credentials Secret with `credentials_token` (default `credentials`), so an install made before the package keeps its Secret. `AppSpec::credentialsSecretName()` gives the name.
