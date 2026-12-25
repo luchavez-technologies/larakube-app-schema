@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.9.2 - 2026-12-25
+
+Store env rules name the database and Redis keys a Laravel PHP package sets.
+
 ## v0.9.1 - 2026-12-25
 
 Store env rules now cover Laravel PHP apps (`laravel`), the same as Laravel Go and Laravel Rust.
