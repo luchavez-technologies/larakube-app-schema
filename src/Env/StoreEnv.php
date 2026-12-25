@@ -22,6 +22,7 @@ final class StoreEnv
      * @var array<string, array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>}>
      */
     public const array FRAMEWORKS = [
+        'laravel' => self::LARAVEL_FAMILY,
         'laravel-go' => self::LARAVEL_FAMILY,
         'laravel-rust' => self::LARAVEL_FAMILY,
     ];
