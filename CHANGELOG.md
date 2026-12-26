@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.9.3 - 2026-12-26
+
+Store env keys for NestJS apps and Docusaurus sites.
+
 ## v0.9.2 - 2026-12-25
 
 Store env rules name the database and Redis keys a Laravel PHP package sets.
