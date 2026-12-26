@@ -62,3 +62,12 @@ it('sets Laravel PHP\'s own database and Redis keys', function (): void {
     expect($keys)->toContain('DB_URL', 'DB_HOST', 'DATABASE_URL', 'REDIS_HOST', 'REDIS_URL')
         ->and(StoreEnv::setByPackage(['framework' => 'laravel-go', 'database' => 'postgres']))->not->toContain('DB_HOST');
 });
+
+it('gives a Node server its own keys, and a site of plain files none', function (): void {
+    $node = StoreEnv::setByPackage(['framework' => 'nestjs', 'database' => 'postgres', 'cacheDriver' => 'redis']);
+    $site = StoreEnv::setByPackage(['framework' => 'docusaurus', 'database' => 'postgres', 'cacheDriver' => 'redis', 'objectStorage' => 'garage']);
+
+    expect($node)->toContain('PORT', 'HOST', 'NODE_ENV', 'APP_URL', 'DATABASE_URL', 'REDIS_URL')
+        ->and($node)->not->toContain('APP_KEY', 'SERVER_PORT', 'DB_CONNECTION', 'CACHE_STORE')
+        ->and($site)->toBe([]);
+});

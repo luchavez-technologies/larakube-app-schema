@@ -19,14 +19,18 @@ final class StoreEnv
      * - `secret`: keys the framework treats as secret whatever their name;
      * - `build_prefixes`: keys baked into the image build, which are never secret by name;
      * - `database` and `redis`, when the framework has names of its own for them: the extra keys the
-     *   package sets for an engine, and for Redis.
+     *   package sets for an engine, and for Redis;
+     * - `always`, when the framework isn't a Laravel one: the keys its package sets in place of ALWAYS;
+     * - `services`, false for a site of plain files: it has no database, Redis or storage to set keys for.
      *
-     * @var array<string, array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>, database?: array<string, list<string>>, redis?: list<string>}>
+     * @var array<string, array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>, database?: array<string, list<string>>, redis?: list<string>, always?: list<string>, services?: bool}>
      */
     public const array FRAMEWORKS = [
         'laravel' => self::LARAVEL_PHP,
         'laravel-go' => self::LARAVEL_FAMILY,
         'laravel-rust' => self::LARAVEL_FAMILY,
+        'nestjs' => self::NODE_SERVER,
+        'docusaurus' => self::STATIC_SITE,
     ];
 
     /** Keys every store package sets: the address, the app key, mail, and the cache and session stores. */
@@ -60,6 +64,35 @@ final class StoreEnv
         'build_prefixes' => ['VITE_'],
     ];
 
+    /** A Node server listens where HOST and PORT say, and reads its database and Redis from one address each. */
+    private const array NODE_SERVER = [
+        'forced' => ['NODE_ENV' => 'production'],
+        'suggested' => [],
+        'secret' => [],
+        'build_prefixes' => [],
+        'always' => [
+            'APP_NAME', 'APP_URL', 'ASSET_URL', 'APP_ENV', 'APP_DEBUG', 'HOST', 'PORT',
+            'MAIL_MAILER', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_USERNAME', 'MAIL_PASSWORD', 'MAIL_FROM_ADDRESS',
+        ],
+        'database' => [
+            'postgres' => ['DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME'],
+            'mysql' => ['DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME'],
+            'mariadb' => ['DB_CONNECTION', 'DB_HOST', 'DB_PORT', 'DB_DATABASE', 'DB_USERNAME'],
+            'sqlite' => ['DB_CONNECTION', 'DB_DATABASE'],
+        ],
+        'redis' => ['REDIS_HOST', 'REDIS_PORT'],
+    ];
+
+    /** A site of plain files reads nothing when it runs: what it needs was built into its pages. */
+    private const array STATIC_SITE = [
+        'forced' => [],
+        'suggested' => [],
+        'secret' => [],
+        'build_prefixes' => [],
+        'always' => [],
+        'services' => false,
+    ];
+
     /** Laravel PHP reads its database from DB_URL and DB_*, and has its own Redis and maintenance keys. */
     private const array LARAVEL_PHP = [
         'forced' => ['APP_ENV' => 'production', 'APP_DEBUG' => 'false'],
@@ -75,7 +108,7 @@ final class StoreEnv
         'redis' => ['REDIS_HOST', 'REDIS_PORT', 'APP_MAINTENANCE_DRIVER', 'APP_MAINTENANCE_STORE'],
     ];
 
-    /** @return array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>, database?: array<string, list<string>>, redis?: list<string>} */
+    /** @return array{forced: array<string, string>, suggested: array<string, string>, secret: list<string>, build_prefixes: list<string>, database?: array<string, list<string>>, redis?: list<string>, always?: list<string>, services?: bool} */
     public static function framework(?string $framework): array
     {
         return self::FRAMEWORKS[$framework ?? ''] ?? ['forced' => [], 'suggested' => [], 'secret' => [], 'build_prefixes' => []];
@@ -90,7 +123,10 @@ final class StoreEnv
     public static function setByPackage(array $blueprint): array
     {
         $framework = self::framework(self::text($blueprint['framework'] ?? null) ?? 'laravel-rust');
-        $keys = [...self::ALWAYS, ...array_keys($framework['forced'])];
+        $keys = [...($framework['always'] ?? self::ALWAYS), ...array_keys($framework['forced'])];
+        if (($framework['services'] ?? true) === false) {
+            return array_values(array_unique($keys));
+        }
         foreach (self::list($blueprint, 'database', 'databases') as $engine) {
             $keys = [...$keys, ...(self::DATABASE[$engine] ?? []), ...($framework['database'][$engine] ?? [])];
         }
@@ -141,13 +177,17 @@ final class StoreEnv
     }
 
     /**
-     * @param  array{secret: list<string>, build_prefixes: list<string>}  $framework
+     * @param  array{secret: list<string>, build_prefixes: list<string>, services?: bool}  $framework
      * @param  array<mixed>  $override
      */
     private static function isSecret(string $key, string $value, array $framework, array $override): bool
     {
         if (array_key_exists('secret', $override)) {
             return (bool) $override['secret'];
+        }
+        // What a site of plain files reads was built into its pages, where nothing stays secret.
+        if (($framework['services'] ?? true) === false) {
+            return false;
         }
         if (in_array($key, $framework['secret'], true)) {
             return true;
