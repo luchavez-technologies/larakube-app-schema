@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.9.4 - 2026-12-26
+
+Describes Astro and Vite sites for the store: plain files, with their public values as build settings.
+
 ## v0.9.3 - 2026-12-26
 
 Store env keys for NestJS apps and Docusaurus sites.
