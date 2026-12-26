@@ -71,3 +71,9 @@ it('gives a Node server its own keys, and a site of plain files none', function 
         ->and($node)->not->toContain('APP_KEY', 'SERVER_PORT', 'DB_CONNECTION', 'CACHE_STORE')
         ->and($site)->toBe([]);
 });
+
+it('treats an Astro or Vite site as plain files whose public values belong to the build', function (string $framework, string $prefix): void {
+    expect(StoreEnv::setByPackage(['framework' => $framework, 'database' => 'postgres']))->toBe([])
+        ->and(StoreEnv::framework($framework)['build_prefixes'])->toBe([$prefix])
+        ->and(StoreEnv::framework($framework)['services'])->toBeFalse();
+})->with([['astro', 'PUBLIC_'], ['vite', 'VITE_']]);

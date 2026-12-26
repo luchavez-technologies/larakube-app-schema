@@ -31,6 +31,9 @@ final class StoreEnv
         'laravel-rust' => self::LARAVEL_FAMILY,
         'nestjs' => self::NODE_SERVER,
         'docusaurus' => self::STATIC_SITE,
+        // Their public values are built into the pages, so they are settings of the build and never secret.
+        'astro' => ['build_prefixes' => ['PUBLIC_']] + self::STATIC_SITE,
+        'vite' => ['build_prefixes' => ['VITE_']] + self::STATIC_SITE,
     ];
 
     /** Keys every store package sets: the address, the app key, mail, and the cache and session stores. */
