@@ -2,6 +2,12 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.10.0 - 2026-12-30
+
+An app can have several databases that share its one login: `requires.database.extra: [auth]`, read in manifests as `${requires.database.extra.auth}`. Postgres only.
+
+An app whose people sign in on one of its subdomains says which: `wiring.oidc.host: auth`. `AppSpec::oidcHost()` gives the address.
+
 ## v0.9.6 - 2026-12-30
 
 A setup step can say `restart: true` when the app reads what it sets only at start.
