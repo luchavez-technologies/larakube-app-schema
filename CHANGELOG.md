@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.9.6 - 2026-12-30
+
+A setup step can say `restart: true` when the app reads what it sets only at start.
+
 ## v0.9.5 - 2026-12-30
 
 An app can say its files need a public address: `requires.s3.public_url: required`, for apps whose files people's browsers load straight from the storage.
