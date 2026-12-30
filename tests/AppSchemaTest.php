@@ -735,6 +735,37 @@ YAML]);
         ->and($steps[1]['skip_when']['status'])->toBe(200);
 });
 
+test('a setup step can say the app must restart to read what it set', function (): void {
+    $step = fn (string $restart): string => <<<YAML
+secrets:
+  - name: admin-password
+    kind: password
+setup:
+  - name: point-at-storage
+    method: POST
+    path: /settings
+    auth:
+      scheme: basic
+      username: admin
+      secret_key: admin-password
+    {$restart}
+    skip_when:
+      method: GET
+      path: /settings
+      status: 204
+YAML;
+    $spec = fn (string $restart): AppSpec => AppSpec::fromDirectory(
+        writeTempApp(minimalValidAppYaml(['extra' => $step($restart)]), ['manifests/shared.yaml' => minimalValidManifest()]),
+    );
+
+    expect((new AppSchema)->validate($spec('restart: true'))->errors)->toBeEmpty()
+        ->and($spec('restart: true')->restartsAfterSetup())->toBeTrue()
+        ->and($spec('restart: false')->restartsAfterSetup())->toBeFalse()
+        ->and($spec('port: 8080')->restartsAfterSetup())->toBeFalse()
+        ->and((new AppSchema)->validate($spec('restart: sometimes'))->errors)
+        ->toContain('setup[0].restart must be true or false. Set it to true when the app reads what the step sets only when it starts.');
+});
+
 test('setup rejects invalid methods, non-relative paths, unknown secrets, missing skip_when, and unknown placeholders', function (string $setupYaml, string $error): void {
     $yaml = minimalValidAppYaml(['extra' => <<<YAML
 secrets:

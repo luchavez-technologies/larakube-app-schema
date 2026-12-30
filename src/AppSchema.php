@@ -463,7 +463,7 @@ final class AppSchema
                 continue;
             }
 
-            $allowed = ['name', 'method', 'path', 'component', 'port', 'headers', 'body', 'auth', 'skip_when'];
+            $allowed = ['name', 'method', 'path', 'component', 'port', 'headers', 'body', 'auth', 'skip_when', 'restart'];
             $unknown = array_diff(array_keys($entry), $allowed);
             if ($unknown !== []) {
                 $errors[] = "setup[{$index}] contains unexpected key(s): ".implode(', ', $unknown).'.';
@@ -531,6 +531,10 @@ final class AppSchema
 
             if ($hasAuth) {
                 $this->validateSetupAuth($entry['auth'], $index, $secrets, $errors);
+            }
+
+            if (array_key_exists('restart', $entry) && ! is_bool($entry['restart'])) {
+                $errors[] = "setup[{$index}].restart must be true or false. Set it to true when the app reads what the step sets only when it starts.";
             }
 
             if (! array_key_exists('skip_when', $entry) || ! is_array($entry['skip_when']) || array_is_list($entry['skip_when'])) {

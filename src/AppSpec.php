@@ -522,6 +522,21 @@ final readonly class AppSpec
     }
 
     /**
+     * Whether a setup step sets something the app reads only when it starts, so its parts are
+     * restarted once the steps have run.
+     */
+    public function restartsAfterSetup(): bool
+    {
+        foreach ($this->setup as $entry) {
+            if (is_array($entry) && ($entry['restart'] ?? false) === true) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Normalized post-install / post-update HTTP `setup:` steps.
      *
      * @return list<array{
