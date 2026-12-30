@@ -452,6 +452,24 @@ test('requires.s3.buckets rejects the wrong shape, names and entry keys', functi
     'duplicate name' => ["      - private\n      - private", "requires.s3.buckets lists 'private' twice."],
 ]);
 
+test('requires.s3.public_url says the app needs a public file address', function (): void {
+    $yaml = minimalValidAppYaml(['extra' => "requires:\n  s3:\n    public_url: required\n"]);
+    $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()]);
+
+    expect((new AppSchema)->validate(AppSpec::fromDirectory($dir))->errors)->toBe([])
+        ->and(AppSpec::fromDirectory($dir)->requiresPublicFileAddress())->toBeTrue()
+        ->and(AppSpec::fromYaml(minimalValidAppYaml(['extra' => "requires:\n  s3:\n    source: commons\n"]))->requiresPublicFileAddress())->toBeFalse();
+});
+
+test('requires.s3.public_url rejects other values and other services', function (string $extra, string $error): void {
+    $dir = writeTempApp(minimalValidAppYaml(['extra' => $extra]), ['manifests/shared.yaml' => minimalValidManifest()]);
+
+    expect(implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($dir))->errors))->toContain($error);
+})->with([
+    'true' => ["requires:\n  s3:\n    public_url: true\n", "requires.s3.public_url may only be 'required'."],
+    'on a database' => ["requires:\n  database:\n    engines: [postgres]\n    public_url: required\n", 'requires.database.public_url is only for requires.s3.'],
+]);
+
 test('a manifest may use ${requires.s3.buckets.<name>} for a declared bucket', function (): void {
     $manifest = <<<'YAML'
 apiVersion: v1

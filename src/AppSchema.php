@@ -1048,6 +1048,25 @@ final class AppSchema
     }
 
     /**
+     * `requires.s3.public_url: required`: people's browsers load the app's files straight from the
+     * storage, so it must have an address they can reach.
+     *
+     * @param  list<string>  $errors
+     */
+    private function validatePublicUrl(string $key, mixed $value, array &$errors): void
+    {
+        if ($key !== 's3') {
+            $errors[] = "requires.{$key}.public_url is only for requires.s3.";
+
+            return;
+        }
+
+        if ($value !== 'required') {
+            $errors[] = "requires.s3.public_url may only be 'required'. Leave it out when the app works without a public file address.";
+        }
+    }
+
+    /**
      * `requires.s3.buckets`: a list of bucket names, or `{name, public}` entries. Names are short,
      * since they sit between the app's slug and its instance in a 63-character bucket name.
      *
@@ -1130,6 +1149,9 @@ final class AppSchema
             }
             if (array_key_exists('buckets', $requirement)) {
                 $this->validateBuckets((string) $key, $requirement['buckets'], $errors);
+            }
+            if (array_key_exists('public_url', $requirement)) {
+                $this->validatePublicUrl((string) $key, $requirement['public_url'], $errors);
             }
         }
 

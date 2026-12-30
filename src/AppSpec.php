@@ -332,6 +332,16 @@ final readonly class AppSpec
     }
 
     /**
+     * Whether people's browsers load the app's files straight from the storage
+     * (`requires.s3.public_url: required`), as with signed links. Such an app is broken on a
+     * storage only its server can reach.
+     */
+    public function requiresPublicFileAddress(): bool
+    {
+        return ($this->requires['s3']['public_url'] ?? null) === 'required';
+    }
+
+    /**
      * One of the app's buckets on the Commons object storage: `<slug>-<bucket>-<instance>`,
      * lower-case and within S3's 63-character limit. Without a name, the first declared bucket
      * (`<slug>-storage-<instance>` for an app that declares none).
