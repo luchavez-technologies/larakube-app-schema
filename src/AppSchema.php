@@ -983,6 +983,12 @@ final class AppSchema
         if ($redirectPath === null || ! str_starts_with($redirectPath, '/')) {
             $errors[] = 'OIDC apps must declare wiring.oidc.redirect_path starting with "/" (for pre-credential Redirect URI display).';
         }
+        if (array_key_exists('host', $spec->wiring['oidc'])) {
+            $subdomains = array_column(array_filter($spec->hosts, fn (array $host): bool => ($host['subdomain'] ?? false) === true), 'prefix');
+            if (! in_array($spec->wiring['oidc']['host'], $subdomains, true)) {
+                $errors[] = 'wiring.oidc.host must be the prefix of one of the app\'s subdomain hosts. Leave it out when people sign in on the first host.';
+            }
+        }
         foreach (['extra_redirect_paths', 'post_logout_redirect_paths'] as $key) {
             $paths = $spec->wiring['oidc'][$key] ?? [];
             if (! is_array($paths) || ! array_is_list($paths)) {
@@ -1048,6 +1054,38 @@ final class AppSchema
             if (! is_string($role) || preg_match('/^[a-z][a-z0-9_]{0,62}$/', $role) !== 1 || ! str_starts_with($role, $prefix)) {
                 $errors[] = "requires.{$key}.roles names are lower-case letters, digits and _, starting with '{$prefix}': ".json_encode($role).'.';
             }
+        }
+    }
+
+    /**
+     * `requires.database.extra`: names of more databases the app needs beside its main one. They
+     * share its login. Postgres only.
+     *
+     * @param  array<string, mixed>  $requirement
+     * @param  list<string>  $errors
+     */
+    private function validateExtraDatabases(string $key, array $requirement, array &$errors): void
+    {
+        if ($key !== 'database' || ($requirement['engines'] ?? null) !== ['postgres']) {
+            $errors[] = "requires.{$key}.extra needs Postgres only: use requires.database with engines: [postgres].";
+
+            return;
+        }
+
+        $extra = $requirement['extra'];
+        if (! is_array($extra) || $extra === [] || ! array_is_list($extra)) {
+            $errors[] = 'requires.database.extra must be a list of one or more database names.';
+
+            return;
+        }
+
+        foreach ($extra as $name) {
+            if (! is_string($name) || preg_match('/^[a-z][a-z0-9]{0,11}$/', $name) !== 1) {
+                $errors[] = 'requires.database.extra names must be 1 to 12 lower-case letters or digits, starting with a letter: '.json_encode($name).'.';
+            }
+        }
+        if (count(array_unique($extra, SORT_REGULAR)) !== count($extra)) {
+            $errors[] = 'requires.database.extra lists a name twice.';
         }
     }
 
@@ -1154,6 +1192,9 @@ final class AppSchema
             if (array_key_exists('buckets', $requirement)) {
                 $this->validateBuckets((string) $key, $requirement['buckets'], $errors);
             }
+            if (array_key_exists('extra', $requirement)) {
+                $this->validateExtraDatabases((string) $key, $requirement, $errors);
+            }
             if (array_key_exists('public_url', $requirement)) {
                 $this->validatePublicUrl((string) $key, $requirement['public_url'], $errors);
             }
@@ -1245,6 +1286,8 @@ final class AppSchema
         foreach (array_unique($matches[1]) as $token) {
             if (! $this->isAllowedPlaceholder($token)) {
                 $errors[] = "Manifest '{$file}' uses unknown placeholder '\${{$token}}'.";
+            } elseif (str_starts_with($token, 'requires.database.extra.') && ! in_array(substr($token, 24), $spec->extraDatabases(), true)) {
+                $errors[] = "Manifest '{$file}' uses '\${{$token}}', but requires.database.extra doesn't list it.";
             } elseif (str_starts_with($token, 'input:') && isset($envInputs[substr($token, 6)])) {
                 $key = substr($token, 6);
                 $errors[] = "Manifest '{$file}' uses '\${{$token}}', but input '{$key}' goes to env key {$envInputs[$key]}: read it from the app's custom env instead.";
@@ -1265,6 +1308,7 @@ final class AppSchema
             || preg_match('/^volume:[A-Za-z0-9_.-]+\.(?:name|size)$/', $token) === 1
             || preg_match('/^requires\.[a-z0-9_]+\.(?:host|port|database|user|password_secret_name|password_secret_key|ssl_mode|ssl_enabled|url|internal_url|public_url|bucket|db_index|region|credentials_secret|access_key_key|secret_key_key|engine|index_prefix)$/', $token) === 1
             || preg_match('/^requires\.s3\.buckets\.[a-z0-9-]+$/', $token) === 1
+            || preg_match('/^requires\.database\.extra\.[a-z0-9]+$/', $token) === 1
             || preg_match('/^wiring\.(?:vpn|forward_auth)\.middleware$/', $token) === 1
             || preg_match('/^components\.[A-Za-z0-9_.-]+\.(?:memory|cpu)$/', $token) === 1;
     }

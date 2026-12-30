@@ -368,6 +368,27 @@ final readonly class AppSpec
     }
 
     /**
+     * The databases `requires.database.extra` declares, by name: more databases of the app's own,
+     * reached with the same login as its main one.
+     *
+     * @return list<string>
+     */
+    public function extraDatabases(): array
+    {
+        $extra = $this->requires['database']['extra'] ?? null;
+
+        return is_array($extra) ? array_values(array_unique(array_filter($extra, fn (mixed $name): bool => is_string($name) && $name !== ''))) : [];
+    }
+
+    /** One of the app's extra databases on the Commons: `<slug>_<name>_<instance>`. */
+    public function commonsExtraDatabase(string $instance, string $name): string
+    {
+        $stem = str_replace('-', '_', "{$this->slug}-{$name}");
+
+        return $instance === '' ? $stem : $stem.'_'.str_replace('-', '_', $instance);
+    }
+
+    /**
      * ADR 0021 sub-resource name (`{component}-{token}-{instance}`).
      */
     public function tokenName(string $token, string $instance, ?string $component = null): string
@@ -769,6 +790,18 @@ final readonly class AppSpec
         $path = $this->wiring['oidc']['redirect_path'] ?? null;
 
         return is_string($path) && $path !== '' ? $path : null;
+    }
+
+    /**
+     * The address the provider sends people back to: the app's first host, or the subdomain
+     * `wiring.oidc.host` names when signing in happens on another of its hosts.
+     */
+    public function oidcHost(string $host): string
+    {
+        $prefix = $this->wiring['oidc']['host'] ?? null;
+        $host = trim($host, '/');
+
+        return is_string($prefix) && $prefix !== '' ? "{$prefix}.{$host}" : $host;
     }
 
     /**

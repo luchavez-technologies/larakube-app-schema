@@ -488,6 +488,47 @@ YAML;
     expect(array_filter($errors, fn (string $e): bool => str_contains($e, 'private')))->toBeEmpty();
 });
 
+/** The validation errors for an otherwise valid app with this `requires:` and manifest value. */
+function appSchemaExtraDatabaseErrors(string $requires, string $value = 'none'): string
+{
+    $manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: \${name}-db\n  namespace: \${namespace}\ndata:\n  extra: {$value}\n";
+    $dir = writeTempApp(minimalValidAppYaml(['extra' => "requires:\n{$requires}\n"]), ['manifests/shared.yaml' => $manifest]);
+
+    return implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($dir))->errors);
+}
+
+test('requires.database.extra gives an app more databases, named after it', function (): void {
+    $spec = AppSpec::fromYaml(minimalValidAppYaml(['extra' => "requires:\n  database:\n    engines: [postgres]\n    extra: [auth, logs]\n"]));
+
+    expect(appSchemaExtraDatabaseErrors("  database:\n    engines: [postgres]\n    extra: [auth]", '${requires.database.extra.auth}'))->toBe('')
+        ->and($spec->extraDatabases())->toBe(['auth', 'logs'])
+        ->and($spec->commonsExtraDatabase('chat-example-com', 'auth'))->toBe('sample_auth_chat_example_com')
+        ->and($spec->commonsExtraDatabase('', 'auth'))->toBe('sample_auth')
+        ->and(AppSpec::fromYaml(minimalValidAppYaml())->extraDatabases())->toBe([]);
+});
+
+test('requires.database.extra rejects other engines, wrong shapes and names nobody declared', function (string $requires, string $value, string $error): void {
+    expect(appSchemaExtraDatabaseErrors($requires, $value))->toContain($error);
+})->with([
+    'another engine offered' => ["  database:\n    engines: [postgres, mysql]\n    extra: [auth]", 'none', 'requires.database.extra needs Postgres only'],
+    'on another service' => ["  redis:\n    extra: [auth]", 'none', 'requires.redis.extra needs Postgres only'],
+    'empty list' => ["  database:\n    engines: [postgres]\n    extra: []", 'none', 'must be a list of one or more database names'],
+    'bad name' => ["  database:\n    engines: [postgres]\n    extra: [Bad-Name]", 'none', 'names must be 1 to 12 lower-case letters or digits'],
+    'twice' => ["  database:\n    engines: [postgres]\n    extra: [auth, auth]", 'none', 'lists a name twice'],
+    'undeclared placeholder' => ["  database:\n    engines: [postgres]\n    extra: [auth]", '${requires.database.extra.logs}', "requires.database.extra doesn't list it"],
+]);
+
+test('wiring.oidc.host sends people back to one of the app\'s subdomains', function (): void {
+    $yaml = fn (string $host): string => minimalValidAppYaml(['extra' => "wiring:\n  oidc:\n    host: {$host}\n    redirect_path: /callback\n"]);
+    $withHost = $yaml('auth');
+
+    expect(AppSpec::fromYaml($withHost)->oidcHost('chat.example.com'))->toBe('auth.chat.example.com')
+        ->and(AppSpec::fromYaml(minimalValidAppYaml())->oidcHost('chat.example.com'))->toBe('chat.example.com');
+
+    $dir = writeTempApp($withHost, ['manifests/shared.yaml' => minimalValidManifest()]);
+    expect(implode("\n", (new AppSchema)->validate(AppSpec::fromDirectory($dir))->errors))->toContain("wiring.oidc.host must be the prefix of one of the app's subdomain hosts");
+});
+
 test('wiring.oidc.rbac_roles maps keys prefixed with the slug to labels', function (string $roles, ?string $error): void {
     $yaml = minimalValidAppYaml(['extra' => "wiring:\n  oidc:\n    redirect_path: /auth/callback\n    rbac_roles:\n{$roles}\n"]);
     $dir = writeTempApp($yaml, ['manifests/shared.yaml' => minimalValidManifest()]);
