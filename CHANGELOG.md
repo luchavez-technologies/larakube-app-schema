@@ -2,6 +2,10 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.9.5 - 2026-12-30
+
+An app can say its files need a public address: `requires.s3.public_url: required`, for apps whose files people's browsers load straight from the storage.
+
 ## v0.9.4 - 2026-12-26
 
 Describes Astro and Vite sites for the store: plain files, with their public values as build settings.
