@@ -86,6 +86,7 @@ final class AppSchema
         $this->validatePorts($spec, $errors);
         $this->validateSetup($spec, $errors);
         $this->validateHosts($spec, $errors);
+        $this->validateConditionalParts($spec, $errors);
         foreach ($spec->requires as $key => $requirement) {
             if ((string) $key === 'app') {
                 continue;
@@ -97,6 +98,60 @@ final class AppSchema
         $this->validateManifests($spec, $community, $errors);
 
         return new ValidationResult($errors, $warnings);
+    }
+
+    /**
+     * Inputs, components, backup volumes, `provides:` and `wiring:` entries may have a `when:` read
+     * from the install's answers alone, since it is read again long after the install. The first
+     * component names everything the app creates, so it can't be conditional.
+     *
+     * @param  list<string>  $errors
+     */
+    private function validateConditionalParts(AppSpec $spec, array &$errors): void
+    {
+        $parts = [];
+        foreach ($spec->inputs as $index => $input) {
+            $parts['inputs.'.(string) ($input['key'] ?? $index)] = $input;
+        }
+        foreach ($spec->components as $index => $component) {
+            $label = 'components.'.(string) ($component['name'] ?? $index);
+            if ($index === 0 && array_key_exists('when', $component)) {
+                $errors[] = "{$label} names everything the app creates, so it can't have a when: condition.";
+
+                continue;
+            }
+            $parts[$label] = $component;
+        }
+        foreach ((array) ($spec->backup['volumes'] ?? []) as $index => $volume) {
+            $parts["backup.volumes[{$index}]"] = $volume;
+        }
+        foreach ($spec->provides as $capability => $def) {
+            $parts["provides.{$capability}"] = $def;
+        }
+        foreach ($spec->wiring as $capability => $def) {
+            $parts["wiring.{$capability}"] = $def;
+        }
+
+        foreach ($parts as $label => $part) {
+            if (! is_array($part) || ! array_key_exists('when', $part)) {
+                continue;
+            }
+            if (! is_string($part['when']) || $part['when'] === '') {
+                $errors[] = "{$label}.when must be a condition.";
+
+                continue;
+            }
+            try {
+                $this->evaluator->validate($part['when']);
+            } catch (InvalidArgumentException $e) {
+                $errors[] = "{$label}.when: {$e->getMessage()}";
+
+                continue;
+            }
+            if (preg_match('/(?:^|[\s!&])(?:cluster|requires)\./', (string) preg_replace('/\'[^\']*\'|"[^"]*"/', '', $part['when'])) === 1) {
+                $errors[] = "{$label}.when can only read inputs.";
+            }
+        }
     }
 
     /**

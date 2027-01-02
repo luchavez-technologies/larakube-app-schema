@@ -1083,3 +1083,83 @@ test('a credentials token that is malformed or taken by LaraKube is refused', fu
     'uppercase' => ['Secrets', 'must be lowercase letters'],
     'taken' => ['custom', 'names a Secret LaraKube already makes'],
 ]);
+
+/** A package that is either a whole VPN or only a gateway to one, as `mode` says. */
+function twoModeApp(array $replace = []): AppSpec
+{
+    $yaml = str_replace("manifests:\n", <<<'YAML'
+  - name: dashboard
+    when: "inputs.mode == 'new'"
+inputs:
+  - key: mode
+    type: select
+    default: new
+  - key: vpn_url
+    required: true
+    when: "inputs.mode == 'join'"
+provides:
+  vpn:
+    when: "inputs.mode == 'new'"
+wiring:
+  oidc:
+    redirect_path: /callback
+    when: "inputs.mode == 'new'"
+  vpn:
+    middleware_name: sample-vpn-only-${instance}
+backup:
+  volumes:
+    - component: sample
+      claim: storage
+      when: "inputs.mode == 'new'"
+    - component: sample
+      claim: identity
+manifests:
+
+YAML, minimalValidAppYaml());
+
+    return AppSpec::fromDirectory(writeTempApp(strtr($yaml, $replace), ['manifests/shared.yaml' => minimalValidManifest()]));
+}
+
+test('forInputs leaves out the parts this install does not have', function (): void {
+    $spec = twoModeApp();
+    expect((new AppSchema)->validate($spec)->errors)->toBe([]);
+
+    $new = $spec->forInputs($spec->defaultInputs());
+    expect(array_column($new->components, 'name'))->toBe(['sample', 'dashboard'])
+        ->and($new->provides('vpn'))->not->toBeNull()
+        ->and($new->hasOidc())->toBeTrue()
+        ->and(array_column($new->backup['volumes'], 'claim'))->toBe(['storage', 'identity']);
+
+    $join = $spec->forInputs(['mode' => 'join']);
+    expect(array_column($join->components, 'name'))->toBe(['sample'])
+        ->and($join->provides('vpn'))->toBeNull()
+        ->and($join->hasOidc())->toBeFalse()
+        ->and(array_keys($join->wiring))->toBe(['vpn'])
+        ->and(array_column($join->backup['volumes'], 'claim'))->toBe(['identity'])
+        ->and($join->resourceStem('a-b'))->toBe($spec->resourceStem('a-b'))
+        ->and($join->rawYaml)->toBe($spec->rawYaml);
+});
+
+test('forInputs changes nothing in a package without conditions', function (): void {
+    $spec = AppSpec::fromYaml(minimalValidAppYaml(['extra' => "provides:\n  vpn: {}\nbackup:\n  volumes:\n    - claim: storage\n"]));
+
+    expect($spec->forInputs(['mode' => 'join']))->toEqual($spec);
+});
+
+test('an input whose condition does not hold is not asked', function (): void {
+    $input = twoModeApp()->inputs[1];
+
+    expect(AppSpec::inputApplies($input, ['mode' => 'join']))->toBeTrue()
+        ->and(AppSpec::inputApplies($input, ['mode' => 'new']))->toBeFalse()
+        ->and(AppSpec::inputApplies($input, []))->toBeFalse()
+        ->and(AppSpec::inputApplies(['key' => 'db'], []))->toBeTrue();
+});
+
+test('conditions on parts are checked', function (array $replace, string $error): void {
+    expect(implode("\n", (new AppSchema)->validate(twoModeApp($replace))->errors))->toContain($error);
+})->with([
+    'the first component' => [["  - name: sample\n" => "  - name: sample\n    when: inputs.mode\n"], "components.sample names everything the app creates, so it can't have a when: condition."],
+    'a broken condition' => [["  vpn:\n    when: \"inputs.mode == 'new'\"" => "  vpn:\n    when: \"mode is new\""], 'provides.vpn.when: Unsupported condition clause'],
+    'not text' => [["claim: storage\n      when: \"inputs.mode == 'new'\"" => "claim: storage\n      when: true"], 'backup.volumes[0].when must be a condition.'],
+    'something only known while installing' => [["redirect_path: /callback\n    when: \"inputs.mode == 'new'\"" => "redirect_path: /callback\n    when: \"requires.database.engine == 'mysql'\""], 'wiring.oidc.when can only read inputs.'],
+]);

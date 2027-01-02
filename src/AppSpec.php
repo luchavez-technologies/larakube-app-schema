@@ -223,6 +223,50 @@ final readonly class AppSpec
         return is_array($declaration) ? $declaration : null;
     }
 
+    /**
+     * The package as an install with these answers has it: components, backup volumes, `provides:`
+     * and `wiring:` entries whose `when:` doesn't hold are left out. Names don't change, because the
+     * first component can't have a condition.
+     *
+     * @param  array<string, mixed>  $inputs
+     */
+    public function forInputs(array $inputs): self
+    {
+        $evaluator = new ExpressionEvaluator;
+        $holds = static function (mixed $part) use ($evaluator, $inputs): bool {
+            $when = is_array($part) ? ($part['when'] ?? null) : null;
+
+            return ! is_string($when) || $when === '' || $evaluator->evaluate($when, $inputs);
+        };
+
+        $backup = $this->backup;
+        if (is_array($backup['volumes'] ?? null)) {
+            $backup['volumes'] = array_values(array_filter($backup['volumes'], $holds));
+        }
+
+        return new self(...[
+            ...get_object_vars($this),
+            'components' => array_values(array_filter($this->components, $holds)),
+            'backup' => $backup,
+            'provides' => array_filter($this->provides, $holds),
+            'wiring' => array_filter($this->wiring, $holds),
+        ]);
+    }
+
+    /**
+     * Whether an input is asked at all, given the other answers: one whose `when:` doesn't hold is
+     * hidden, so it can't be missing.
+     *
+     * @param  array<string, mixed>  $input
+     * @param  array<string, mixed>  $inputs
+     */
+    public static function inputApplies(array $input, array $inputs): bool
+    {
+        $when = $input['when'] ?? null;
+
+        return ! is_string($when) || $when === '' || (new ExpressionEvaluator)->evaluate($when, $inputs);
+    }
+
     public function defaultNamespace(): string
     {
         return $this->namespaceOverride ?: "larakube-{$this->slug}";
