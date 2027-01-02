@@ -2,6 +2,12 @@
 
 All notable changes to `app-schema` will be documented in this file.
 
+## v0.11.0 - 2027-01-02
+
+Parts of a package can depend on what the install answered. Components, backup volumes, `provides:` and `wiring:` entries may have a `when:` that reads the inputs, such as `when: "inputs.mode == 'new'"`. The first component can't, because it names everything the app creates.
+
+`AppSpec::forInputs()` gives the package as one install has it, and `AppSpec::inputApplies()` says whether a question is asked at all.
+
 ## v0.10.0 - 2026-12-30
 
 An app can have several databases that share its one login: `requires.database.extra: [auth]`, read in manifests as `${requires.database.extra.auth}`. Postgres only.
